@@ -1501,6 +1501,12 @@ $('tw-crf-submit').onclick=()=>{void task('tw-crf-status',async()=>{
  $('tw-crf-reason-wrap').classList.add('hide');
  $('tw-crf-close-edit').classList.add('hide');
  await loadCrfEntries();await crfRestoreDraft();
+ if(snapshot.payload.clinical_visit_id||crfLoadedSection==='Q_visit'){
+  await tab('course');
+  const visitId=snapshot.payload.clinical_visit_id||result.entry_id;
+  document.querySelector('[data-clinical-visit="'+Number(visitId)+'"]')?.scrollIntoView({block:'start'});
+  notify('tw-course-status','Clinical entry saved. Add further details to this visit as needed.');
+ }
 });};
 async function openCrfEntryForEdit(row){
  if(!row||row.subject_id!==n('tw-crf-subject'))
@@ -1906,8 +1912,8 @@ $('tw-context-find-results').onchange=()=>{
  });
 };
 css.textContent+='@media(max-width:860px){#workspace>#tw-participant-context,#workspace>.panel{grid-column:1!important}}';
-panel('course','Patient course',
- '<p class="hint">Dated source records supplement the approved CRF. Record each changed regimen separately; distinguish orders from doses actually given. Blank results remain unknown.</p>'+
+panel('course','Clinical visits',
+ '<p class="hint">Select or create an actual clinical visit. Add medication changes, results and complications to that visit. Scheduled protocol PCR visits remain separate. Blank results remain unknown.</p>'+
  '<div id="tw-course-actions"></div>'+btn('Refresh clinical timeline','tw-course-refresh')+
  '<div id="tw-course-records"></div>'+btn('Load earlier records','tw-course-more')+
  '<div id="tw-course-status" class="status hide"></div>');
@@ -2117,14 +2123,14 @@ async function loadClinicalCourse(earlier=false){
  if(schemaResult.status==='fulfilled'){
   const schema=schemaResult.value;
   const groups=[
-   ['Clinical visits',['Q_visit'],true],
    ['Follow-up & investigations',['E_followup','N_laboratory'],false],
    ['Treatment & adherence',['D_adherence','M_medication'],false],
    ['Baseline & transplant',['C_baseline','P_transplant'],false],
    ['Infections, adverse events & outcomes',
     ['O_infection','G_cmv_event','H_adverse_event','I_clinical_outcome'],false]
   ];
-  actions.innerHTML=groups.map(([label,keys,open])=>{
+  actions.innerHTML=(schema.forms.Q_visit&&crfEditable.Q_visit.includes(roleNow)?
+   '<button type="button" data-course-form="Q_visit">+ New clinical visit</button>':'')+groups.map(([label,keys,open])=>{
    const buttons=keys.filter(key=>schema.forms[key]).map(key=>
     '<button class="secondary" data-course-form="'+txt(key)+'">'+
       txt(schema.forms[key].title)+'</button>').join('');
@@ -2176,8 +2182,8 @@ async function loadClinicalCourse(earlier=false){
   const buttons=linkedForms.filter(([section])=>crfEditable[section]?.includes(role)&&
     schemaResult.status==='fulfilled'&&schemaResult.value.forms[section]).map(([section,label])=>
     '<button type="button" class="secondary" data-visit-id="'+visit.id+'" data-visit-section="'+section+'">'+txt(label)+'</button>').join('');
-  return '<section class="study-card"><h3>'+txt(visit.occurred_on)+' · '+txt(visit.payload.visit_type.replaceAll('_',' '))+
-   ' · Visit #'+visit.id+'</h3>'+renderCard(visit)+'<div class="tw-course-group-actions">'+buttons+'</div>'+
+  return '<section class="study-card" data-clinical-visit="'+visit.id+'"><h3>'+txt(visit.occurred_on)+' · '+txt(visit.payload.visit_type.replaceAll('_',' '))+
+   ' · Visit #'+visit.id+'</h3>'+(visit.payload.clinical_context?'<p>'+txt(visit.payload.clinical_context)+'</p>':'')+renderCard(visit)+'<div class="tw-course-group-actions">'+buttons+'</div>'+
    children.map(renderCard).join('')+'</section>';
  }).join('');
  const unlinked=all.filter(row=>row.section!=='Q_visit'&&!visitIds.has(row.payload?.clinical_visit_id));

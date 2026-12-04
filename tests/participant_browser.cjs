@@ -9,9 +9,9 @@ const subjects=[1,2].map(id=>({id,study_code:'TEST-STUDY-'+id,screening_code:'TE
 subjects.push({id:3,screening_code:'TEST-SCREEN-3',status:'screened',enrolled_on:null,donor_type:'living',ratg_induction:true,patient_id:'TEST-P-3',cr_number:'TEST-CR-3'});
 const people=[1,2,3].map(id=>({id:'TEST-P-'+id,name:'Synthetic participant '+id,cr_number:'TEST-CR-'+id,study_id:id<3?'TEST-STUDY-'+id:null}));
 const f=(label,type='text',required=false)=>({label,type,required});
-const forms={M_medication:{title:'M. Medication exposure',repeat:'event',supplementary:true,fields:{
+const forms={Q_visit:{title:'Clinical visit / encounter',repeat:'event',supplementary:true,fields:{visit_on:f('Visit date','date',true),visit_type:{...f('Visit type','select',true),choices:['outpatient','unscheduled']},clinical_context:f('Clinical assessment','textarea')}},M_medication:{title:'M. Medication exposure',repeat:'event',supplementary:true,fields:{
  start_on:f('Effective date','date',true),source_reference:f('Source','text',true),
- dose_per_administration:f('Dose','number'),drug:f('Drug')}},
+ dose_per_administration:f('Dose','number'),drug:f('Drug'),clinical_visit_id:f('Linked visit','integer')}},
  N_laboratory:{title:'N. Laboratory',repeat:'event',supplementary:true,fields:{sample_on:f('Sample date','date',true)}},
  O_infection:{title:'O. Infection',repeat:'event',supplementary:true,fields:{onset_on:f('Onset','date',true)}},
  E_followup:{title:'E. Scheduled follow-up',repeat:'month',fields:{
@@ -149,10 +149,14 @@ const forms={M_medication:{title:'M. Medication exposure',repeat:'event',supplem
     if(courseFailures>0){courseFailures--;return route.abort('failed');}
     const sid=Number(p.split('/')[5]);
     result={entries:sid===2?[{
+      id:224,subject_id:2,section:'Q_visit',title:'Clinical visit / encounter',occurred_on:'2026-10-04',revision:1,review_status:'pending',payload:{visit_on:'2026-10-04',visit_type:'unscheduled',clinical_context:'Second encounter'},fields:{}
+      },{
+      id:223,subject_id:2,section:'Q_visit',title:'Clinical visit / encounter',occurred_on:'2026-10-04',revision:1,review_status:'pending',payload:{visit_on:'2026-10-04',visit_type:'outpatient',clinical_context:'First encounter'},fields:{}
+      },{
       id:222,subject_id:2,section:'M_medication',title:'M. Medication exposure',
       occurred_on:'2026-10-04',revision:1,review_status:'pending',
       payload:{start_on:'2026-10-04',source_reference:'TEST-DIRECT-EDIT',
-       drug:'mycophenolate_sodium',dose_per_administration:360},
+       drug:'mycophenolate_sodium',dose_per_administration:360,clinical_visit_id:223},
       fields:{source_reference:{label:'Source document'}}}]:[],
       next_cursor:null,note:'Synthetic test timeline'};
    }
@@ -256,7 +260,11 @@ const forms={M_medication:{title:'M. Medication exposure',repeat:'event',supplem
   assert.doesNotMatch(await page.textContent('#tw-course-records'),/could not be loaded/i);
   assert.equal(await page.locator('#tw-course-records [data-course-edit="222"]').count(),1,
    'Previously submitted clinical history provides direct entry editing');
-  await page.locator('#tw-course-records details.study-card > summary').first().click();
+  assert.equal(await page.locator('[data-clinical-visit]').count(),2,'Same-day encounters remain distinct');
+  assert.equal(await page.locator('[data-clinical-visit="223"] [data-course-edit="222"]').count(),1,'Medication is linked to correct visit');
+  assert.equal(await page.locator('[data-clinical-visit="224"] [data-course-edit="222"]').count(),0,'Medication is not duplicated into second visit');
+  assert.equal(await page.locator('[data-course-form="Q_visit"]').count(),1,'Direct new visit action');
+  await page.locator('[data-clinical-visit="223"] details.study-card > summary').nth(1).click();
   await page.click('#tw-course-records [data-course-edit="222"]');
   await page.waitForFunction(()=>activeTab==='crf'&&$('tw-crf-submit').textContent==='Save changes');
   assert.equal(await page.inputValue('#twcrf-source_reference'),'TEST-DIRECT-EDIT');
