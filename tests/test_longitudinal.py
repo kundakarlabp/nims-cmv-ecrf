@@ -45,3 +45,41 @@ def test_pretransplant_medication_allowed_but_infection_after_transplant_require
     enforce_record_date(subject, date(2026, 9, 30), 'M_medication')
     with pytest.raises(HTTPException):
         enforce_record_date(subject, date(2026, 9, 30), 'O_infection')
+
+
+def test_repeatable_clinical_visits_do_not_replace_protocol_month():
+    from app.trial_crf import occurrence_for, enforce_source_date
+    from fastapi import HTTPException
+    payload = validate_payload("Q_visit", dict(visit_on="2026-10-03",
+        visit_type="outpatient", scheduled_month="1", clinical_context="Review"))
+    assert occurrence_for("Q_visit", payload) != occurrence_for("Q_visit", payload)
+    assert occurrence_for("E_followup", {"scheduled_month": "1"}) == "M01"
+    with pytest.raises(HTTPException):
+        enforce_source_date("Q_visit", payload, date(2026, 10, 4))
+
+
+def test_visit_link_is_same_subject_and_correct_section():
+    from types import SimpleNamespace
+    from app.trial_crf import enforce_visit_link
+    from fastapi import HTTPException
+    subject = SimpleNamespace(id=1)
+    class Session:
+        def __init__(self, row):
+            self.row = row
+        def get(self, model, key):
+            return self.row
+    enforce_visit_link(Session(None), subject, {})
+    enforce_visit_link(Session(SimpleNamespace(subject_id=1, section="Q_visit")), subject,
+                       {"clinical_visit_id": 7})
+    for row in (None, SimpleNamespace(subject_id=2, section="Q_visit"),
+                SimpleNamespace(subject_id=1, section="M_medication")):
+        with pytest.raises(HTTPException):
+            enforce_visit_link(Session(row), subject, {"clinical_visit_id": 7})
+
+
+def test_visit_link_and_optional_drug_levels():
+    result = validate_payload("N_laboratory", dict(sample_on="2026-10-03",
+        context="unscheduled", source_reference="TEST-LAB", clinical_visit_id=7,
+        mycophenolic_acid_trough_mg_l=2.1, everolimus_trough_ng_ml=4.2))
+    assert result["clinical_visit_id"] == 7
+    assert result["mycophenolic_acid_trough_mg_l"] == 2.1

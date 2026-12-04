@@ -27,7 +27,8 @@ FORM_EDITOR={
  "M_medication":{"pi","consultant","scientist","nurse","pg"},
  "N_laboratory":{"pi","consultant","scientist","nurse","pg","microbiology","technician"},
  "O_infection":{"pi","consultant","scientist","nurse","pg"},
- "P_transplant":{"pi","consultant","scientist","nurse","pg"}
+ "P_transplant":{"pi","consultant","scientist","nurse","pg"},
+ "Q_visit":{"pi","consultant","scientist","nurse","pg"}
 }
 BLINDED_FORM_SECTIONS={"G_cmv_event","H_adverse_event","I_clinical_outcome","L_final_status"}
 REVIEWERS={"pi","consultant","scientist","monitor"}
@@ -66,6 +67,7 @@ def enforce_record_date(subject,event_on,section):
 
 def enrich_from_sources(s,subject,section,payload):
     result=dict(payload)
+    enforce_visit_link(s, subject, result)
     if section=="C_baseline":
         from .randomization import allocation_for, arm_for
         slot=allocation_for(s,subject.id)
@@ -111,8 +113,16 @@ def enrich_from_sources(s,subject,section,payload):
             "quantity_issued":slip.quantity_issued,"issued_on":slip.issued_on.isoformat()}
     return result
 
+def enforce_visit_link(s, subject, payload):
+    visit_id = payload.get("clinical_visit_id")
+    if visit_id is None:
+        return
+    visit = s.get(TrialCRFEntry, visit_id)
+    if not visit or visit.subject_id != subject.id or visit.section != "Q_visit":
+        raise HTTPException(422, "Clinical visit must belong to this participant")
+
 def enforce_source_date(section,payload,event_on):
-    primary={"M_medication":"start_on","N_laboratory":"sample_on","O_infection":"onset_on"}.get(section)
+    primary={"M_medication":"start_on","N_laboratory":"sample_on","O_infection":"onset_on","Q_visit":"visit_on"}.get(section)
     if primary and payload.get(primary) and payload[primary]!=event_on.isoformat():
         raise HTTPException(422,"Timeline date must equal the source start/sample/onset date")
 
@@ -137,7 +147,7 @@ def crf_schema(u:AuthContext=Depends(current)):
         for key in ("allocation_code","assigned_nominal_arm","randomization_on"):
             permitted["C_baseline"]["fields"].pop(key,None)
     return {"crf_version":CRF_VERSION,"protocol_version":PROTOCOL_VERSION,
-        "forms":permitted,"notice":"CRF v3.0 C–L with supplementary dated source-detail logs M–P; no additional mandatory tests or treatment changes"}
+        "forms":permitted,"notice":"CRF v3.0 C–L with supplementary dated source-detail logs M–Q; no additional mandatory tests or treatment changes"}
 
 @router.get("/subjects/{subject_id}/entries")
 def list_forms(subject_id:int,section:str|None=None,
@@ -218,6 +228,7 @@ def save_draft(subject_id:int,section:str,data:CRFDraftInput,
     allow_write(u,section);subject=find_subject(s,subject_id)
     enforce_record_date(subject,data.occurred_on,section)
     checked=validate_crf(section,data.payload,partial=True)
+    enforce_visit_link(s,subject,checked)
     enforce_source_date(section,checked,data.occurred_on)
     if len(str(checked))>25000:raise HTTPException(413,"Draft too large")
     # Occurrence keys for draft forms: MAIN, M01 etc, or NEW for event work.

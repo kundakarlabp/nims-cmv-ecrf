@@ -1233,6 +1233,7 @@ const crfEditable={
  ,N_laboratory:['pi','consultant','scientist','nurse','pg','microbiology','technician']
  ,O_infection:['pi','consultant','scientist','nurse','pg']
  ,P_transplant:['pi','consultant','scientist','nurse','pg']
+ ,Q_visit:['pi','consultant','scientist','nurse','pg']
 };
 const crfCanEdit=()=>crfEditable[crfLoadedSection||value('tw-crf-section')]?.includes($('currentRole').textContent.trim());
 const crfKey=()=>{
@@ -1273,7 +1274,7 @@ function crfCurrentData(){
  if(!(crfLoadedSubject||n('tw-crf-subject'))||!(crfLoadedSection||value('tw-crf-section')))throw Error('Select subject and CRF section');
  if(!value('tw-crf-date'))throw Error('Event date required');
  const payload=crfValues();
- const primary={M_medication:'start_on',N_laboratory:'sample_on',O_infection:'onset_on'}[crfLoadedSection];
+ const primary={M_medication:'start_on',N_laboratory:'sample_on',O_infection:'onset_on',Q_visit:'visit_on'}[crfLoadedSection];
  if(primary&&payload[primary])$('tw-crf-date').value=payload[primary];
  return {occurred_on:value('tw-crf-date'),payload,occurrence_key:crfKey()};
 }
@@ -2116,7 +2117,8 @@ async function loadClinicalCourse(earlier=false){
  if(schemaResult.status==='fulfilled'){
   const schema=schemaResult.value;
   const groups=[
-   ['Follow-up & investigations',['E_followup','N_laboratory'],true],
+   ['Clinical visits',['Q_visit'],true],
+   ['Follow-up & investigations',['E_followup','N_laboratory'],false],
    ['Treatment & adherence',['D_adherence','M_medication'],false],
    ['Baseline & transplant',['C_baseline','P_transplant'],false],
    ['Infections, adverse events & outcomes',
@@ -2148,7 +2150,7 @@ async function loadClinicalCourse(earlier=false){
  const entries=records.entries||[];
  if(!earlier)courseEntryIndex.clear();
  for(const row of entries)courseEntryIndex.set(row.id,row);
- const cards=entries.map(row=>
+ const renderCard=row=>
   '<details class="study-card"><summary>'+txt(row.occurred_on)+
   ' · '+txt(row.title)+' · '+txt(row.review_status)+' · revision '+row.revision+
   '</summary><dl>'+Object.entries(row.payload||{}).filter(([k])=>!k.startsWith('_'))
@@ -2161,10 +2163,27 @@ async function loadClinicalCourse(earlier=false){
     .join('')+'</dl>'+
    (crfEditable[row.section]?.includes($('currentRole').textContent.trim())?
     '<button class="secondary" type="button" data-course-edit="'+row.id+'">Edit this entry</button>':'')+
-   '</details>').join('');
- if(earlier)target.innerHTML=history+cards;
- else target.innerHTML='<p class="hint">'+txt(records.note||'Dated, source-verified records')+'</p>'+
-  (cards||'<p class="hint">No submitted clinical records for this participant.</p>');
+   '</details>';
+ const all=Array.from(courseEntryIndex.values());
+ const visits=all.filter(row=>row.section==='Q_visit');
+ const visitIds=new Set(visits.map(row=>row.id));
+ const role=$('currentRole').textContent.trim();
+ const linkedForms=[['M_medication','Add medication / dose change'],['N_laboratory','Add labs / trough levels'],
+  ['O_infection','Add infection'],['H_adverse_event','Add adverse event'],['I_clinical_outcome','Add graft / clinical outcome'],
+  ['D_adherence','Add adherence / prophylaxis details'],['E_followup','Link scheduled protocol assessment']];
+ const cards=visits.map(visit=>{
+  const children=all.filter(row=>row.payload?.clinical_visit_id===visit.id);
+  const buttons=linkedForms.filter(([section])=>crfEditable[section]?.includes(role)&&
+    schemaResult.status==='fulfilled'&&schemaResult.value.forms[section]).map(([section,label])=>
+    '<button type="button" class="secondary" data-visit-id="'+visit.id+'" data-visit-section="'+section+'">'+txt(label)+'</button>').join('');
+  return '<section class="study-card"><h3>'+txt(visit.occurred_on)+' · '+txt(visit.payload.visit_type.replaceAll('_',' '))+
+   ' · Visit #'+visit.id+'</h3>'+renderCard(visit)+'<div class="tw-course-group-actions">'+buttons+'</div>'+
+   children.map(renderCard).join('')+'</section>';
+ }).join('');
+ const unlinked=all.filter(row=>row.section!=='Q_visit'&&!visitIds.has(row.payload?.clinical_visit_id));
+ const remainder=unlinked.length?'<h3>Other dated records / earlier visit not yet loaded</h3>'+unlinked.map(renderCard).join(''):'';
+ target.innerHTML='<p class="hint">'+txt(records.note||'Dated, source-verified records')+'</p>'+
+  (cards+remainder||'<p class="hint">No submitted clinical records for this participant.</p>');
  timelineCursor=records.next_cursor;
  $('tw-course-more').classList.toggle('hide',!timelineCursor);
  if(schemaResult.status==='rejected')
@@ -2173,6 +2192,32 @@ async function loadClinicalCourse(earlier=false){
 $('tw-course-records').addEventListener('click',event=>{
  if(event.target.closest('[data-course-retry]'))
   void task('tw-course-status',()=>loadClinicalCourse());
+ const add=event.target.closest('[data-visit-id][data-visit-section]');
+ if(add){
+  const visit=courseEntryIndex.get(Number(add.dataset.visitId)),section=add.dataset.visitSection;
+  if(!visit||visit.section!=='Q_visit'||visit.subject_id!==participantSubject)return;
+  void task('tw-course-status',async()=>{
+   await tab('crf');if(activeTab!=='crf'||participantSubject!==visit.subject_id)return;
+   await crfSaveDraft();
+   $('tw-crf-section').value=section;crfRender();await populateCrfLinkedIdentifiers();await crfRestoreDraft();
+   if(Object.keys(crfValues()).length&&Number($('twcrf-clinical_visit_id')?.value)!==visit.id)
+    throw Error('An unfinished draft exists for this form. Complete it before adding another visit entry.');
+   const link=$('twcrf-clinical_visit_id');
+   if(!link)throw Error('Visit linkage unavailable');
+   link.value=String(visit.id);
+   if(!crfDraftRevision){
+    $('tw-crf-date').value=visit.occurred_on;
+    const primary={M_medication:'start_on',N_laboratory:'sample_on',O_infection:'onset_on',
+      H_adverse_event:'onset_on',I_clinical_outcome:'outcome_on',D_adherence:'visit_on',E_followup:'actual_visit_on'}[section];
+    const dateControl=$('twcrf-'+primary);if(dateControl)dateControl.value=visit.occurred_on;
+    if(section==='E_followup'&&visit.payload.scheduled_month){
+     $('twcrf-scheduled_month').value=visit.payload.scheduled_month;
+    }
+   }
+   await loadCrfEntries();
+   notify('tw-crf-status','Linked to clinical visit #'+visit.id+'. Verify actual source dates before submission.');
+  });return;
+ }
  const button=event.target.closest('[data-course-edit]');
  if(!button)return;
  const row=courseEntryIndex.get(Number(button.dataset.courseEdit));

@@ -337,6 +337,35 @@ CRF_FORMS.update({
 for _form in ("P_transplant","M_medication","N_laboratory","O_infection"):
     CRF_FORMS[_form]["fields"]["additional_notes"]=field(
         "Additional clinical notes / clarification (optional)","textarea")
+# Actual encounters are separate from the protocol's seven scheduled visits.
+CRF_FORMS["Q_visit"] = {
+    "title": "Clinical visit / encounter",
+    "repeat": "event", "supplementary": True,
+    "fields": {
+        "visit_on": field("Actual visit date", "date", True),
+        "visit_type": field("Encounter type", "select", True,
+            ["outpatient", "unscheduled", "readmission", "inpatient_review", "telephone", "other"]),
+        "scheduled_month": field("Related protocol month (optional)", "select",
+            choices=["1","2","3","4","6","9","12"]),
+        "clinical_context": field("Clinical assessment / symptoms / examination", "textarea"),
+        "complications": field("New or ongoing complications (infection, rejection, graft dysfunction, toxicity, TMA, surgical or other)", "textarea"),
+        "management_plan": field("Management plan and treatment changes / rationale", "textarea"),
+        "followup_plan": field("Follow-up plan", "textarea"),
+        "source_reference": field("Clinical note / source reference"),
+    }
+}
+# Optional stable link; legacy records remain valid and independently editable.
+VISIT_LINK_SECTIONS = {"M_medication", "N_laboratory", "O_infection", "D_adherence", "E_followup", "H_adverse_event", "I_clinical_outcome"}
+for _section in VISIT_LINK_SECTIONS:
+    CRF_FORMS[_section]["fields"]["clinical_visit_id"] = field(
+        "Linked clinical visit ID (optional; selected from visit timeline)", "integer", minimum=1)
+CRF_FORMS["N_laboratory"]["fields"]["mycophenolic_acid_trough_mg_l"] = field(
+    "Mycophenolic acid trough (mg/L), if obtained", "number", minimum=0)
+CRF_FORMS["N_laboratory"]["fields"]["everolimus_trough_ng_ml"] = field(
+    "Everolimus trough (ng/mL), if obtained", "number", minimum=0)
+CRF_FORMS["N_laboratory"]["fields"]["sirolimus_trough_ng_ml"] = field(
+    "Sirolimus trough (ng/mL), if obtained", "number", minimum=0)
+
 def validate_payload(section:str,payload:dict[str,Any],partial:bool=False)->dict[str,Any]:
     """Validate types without inventing an absent laboratory finding or event."""
     spec=CRF_FORMS.get(section)
