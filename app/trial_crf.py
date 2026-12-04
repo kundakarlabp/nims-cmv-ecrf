@@ -202,6 +202,49 @@ def clinical_timeline(subject_id:int,before_on:date|None=None,before_id:int|None
         "next_cursor": {"before_on":page[-1].occurred_on,"before_id":page[-1].id} if len(rows)>100 else None,
         "note":"Source records ordered by clinical date. Missing entries do not establish absence of an event or drug exposure."}
 
+def medication_reconciliation_rows(rows, visit):
+    """Latest documented prescription/hold/stop, never an inferred active order."""
+    latest = {}
+    for row in rows:
+        data = row.payload
+        if data.get("record_type") not in {"prescribed", "withheld", "discontinued"}:
+            continue
+        drug = data.get("drug")
+        if not drug:
+            continue
+        key = (drug, " ".join(data.get("other_drug", "").casefold().split()) if drug == "other" else "")
+        latest.setdefault(key, []).append(row)
+    result = []
+    for group in latest.values():
+        # The query is date-descending. Preserve all candidates on the most
+        # recent date: dates alone cannot establish same-day prescribing order.
+        recent = [row for row in group if row.occurred_on == group[0].occurred_on]
+        for row in recent:
+            data = row.payload
+            ended = bool(data.get("end_on") and data["end_on"] < visit.occurred_on.isoformat())
+            result.append((row, ended, len(recent) > 1))
+    return result
+
+@router.get("/subjects/{subject_id}/visits/{visit_id}/medications")
+def visit_medications(subject_id:int,visit_id:int,
+                      u:AuthContext=Depends(current),s:Session=Depends(db)):
+    allow_read(u,"Q_visit")
+    allow_read(u,"M_medication")
+    subject=find_subject(s,subject_id)
+    visit=s.get(TrialCRFEntry,visit_id)
+    if not visit or visit.subject_id!=subject.id or visit.section!="Q_visit":
+        raise HTTPException(404,"Clinical visit not found for this participant")
+    rows=s.scalars(select(TrialCRFEntry).where(
+        TrialCRFEntry.subject_id==subject.id,
+        TrialCRFEntry.section=="M_medication",
+        TrialCRFEntry.occurred_on<=visit.occurred_on
+    ).order_by(TrialCRFEntry.occurred_on.desc(),TrialCRFEntry.id.desc())).all()
+    return {"visit_id":visit.id,"as_of":visit.occurred_on,
+        "records":[dict(visible_entry(row,review_state(s,row)),
+                        recorded_end_before_visit=ended,same_day_ambiguity=ambiguous)
+                   for row,ended,ambiguous in medication_reconciliation_rows(rows,visit)],
+        "note":"Latest documented prescription, hold or stop through this date. Same-day sequence and actual use require clinician reconciliation; no new order is created."}
+
 @router.get("/subjects/{subject_id}/context")
 def subject_context(subject_id:int,u:AuthContext=Depends(current),s:Session=Depends(db)):
     subject=find_subject(s,subject_id)

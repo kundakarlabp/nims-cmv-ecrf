@@ -235,7 +235,7 @@ CRF_FORMS.update({
   "fields":{
    "start_on":field("Dose effective / administration date","date",True),
    "end_on":field("End date, if known (leave blank if continuing)","date"),
-   "record_type":field("Record represents","select",True,["prescribed","administered","patient_reported","withheld"]),
+   "record_type":field("Record represents","select",True,["prescribed","administered","patient_reported","withheld","discontinued"]),
    "drug":field("Medication / distinct formulation","select",True,["valganciclovir","ganciclovir","tacrolimus_immediate_release","tacrolimus_prolonged_release","cyclosporine","mycophenolate_mofetil","mycophenolate_sodium","prednisolone","methylprednisolone","ratg","basiliximab","rituximab","everolimus","sirolimus","ivig","tmp_smx","gcsf","other"]),
    "other_drug":field("Other drug / brand / formulation"),
    "indication":field("Indication","select",True,["study_prophylaxis","cmv_treatment","secondary_prophylaxis","induction","maintenance","rejection_treatment","other_prophylaxis","toxicity_support","other"]),
@@ -350,6 +350,8 @@ CRF_FORMS["Q_visit"] = {
         "clinical_context": field("Clinical assessment / symptoms / examination", "textarea"),
         "complications": field("New or ongoing complications (infection, rejection, graft dysfunction, toxicity, TMA, surgical or other)", "textarea"),
         "management_plan": field("Management plan and treatment changes / rationale", "textarea"),
+        "medication_reconciliation": field("Medication reconciliation status", "select", choices=["reviewed_no_change","reviewed_changes_recorded","not_reviewed"]),
+        "medication_reconciliation_notes": field("Medication reconciliation clarification / discrepancies", "textarea"),
         "followup_plan": field("Follow-up plan", "textarea"),
         "source_reference": field("Clinical note / source reference"),
     }
@@ -418,7 +420,7 @@ def validate_payload(section:str,payload:dict[str,Any],partial:bool=False)->dict
         if "anc_per_ul" in checked and "wbc_per_ul" in checked and checked["anc_per_ul"]>checked["wbc_per_ul"]:
             raise ValueError("ANC cannot exceed WBC in the same sample; verify units/source")
     if section=="M_medication" and not partial:
-        if checked.get("record_type")!="withheld":
+        if checked.get("record_type") not in ("withheld","discontinued"):
             if not checked.get("dose_per_administration") or not checked.get("dose_unit") or not checked.get("frequency") or not checked.get("route"):
                 raise ValueError("Record a positive dose, unit, frequency and route")
         if checked.get("drug")=="other" and not checked.get("other_drug"):

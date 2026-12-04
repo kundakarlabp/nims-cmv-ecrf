@@ -2184,6 +2184,7 @@ async function loadClinicalCourse(earlier=false){
     '<button type="button" class="secondary" data-visit-id="'+visit.id+'" data-visit-section="'+section+'">'+txt(label)+'</button>').join('');
   return '<section class="study-card" data-clinical-visit="'+visit.id+'"><h3>'+txt(visit.occurred_on)+' · '+txt(visit.payload.visit_type.replaceAll('_',' '))+
    ' · Visit #'+visit.id+'</h3>'+(visit.payload.clinical_context?'<p>'+txt(visit.payload.clinical_context)+'</p>':'')+renderCard(visit)+'<div class="tw-course-group-actions">'+buttons+'</div>'+
+   (schemaResult.status==='fulfilled'&&schemaResult.value.forms.M_medication?'<details><summary>Medication reconciliation · previous documented regimen</summary><button type="button" class="secondary" data-med-reconcile="'+visit.id+'">Review recorded doses</button><div data-med-summary="'+visit.id+'"></div></details>':'')+
    children.map(renderCard).join('')+'</section>';
  }).join('');
  const unlinked=all.filter(row=>row.section!=='Q_visit'&&!visitIds.has(row.payload?.clinical_visit_id));
@@ -2198,6 +2199,31 @@ async function loadClinicalCourse(earlier=false){
 $('tw-course-records').addEventListener('click',event=>{
  if(event.target.closest('[data-course-retry]'))
   void task('tw-course-status',()=>loadClinicalCourse());
+ const reconcile=event.target.closest('[data-med-reconcile]');
+ if(reconcile){
+  const visit=courseEntryIndex.get(Number(reconcile.dataset.medReconcile));
+  if(!visit||visit.subject_id!==participantSubject)return;
+  const sid=participantSubject;
+  const container=reconcile.parentElement.querySelector('[data-med-summary]');
+  container.textContent='Loading documented regimens…';
+  void (async()=>{
+   try{
+    const r=await api('/api/trial/crf/subjects/'+sid+'/visits/'+visit.id+'/medications');
+    if(participantSubject!==sid||!container.isConnected)return;
+    const rows=r.records||[];
+    container.innerHTML='<p class="hint">'+txt(r.note)+'</p>'+
+     (rows.length?'<div style="overflow-x:auto"><table><thead><tr><th>Medication</th><th>Recorded regimen</th><th>Effective date / status</th></tr></thead><tbody>'+
+      rows.map(row=>{
+       const d=row.payload;
+       const name=d.drug==='other'?d.other_drug:d.drug?.replaceAll('_',' ');
+       const dose=[d.dose_per_administration,d.dose_unit,d.frequency?.replaceAll('_',' '),d.timing_details].filter(x=>x!==undefined&&x!==null&&x!=='').join(' ');
+       const status=[d.record_type,row.review_status,row.recorded_end_before_visit?'ended before visit':'',row.same_day_ambiguity?'multiple same-day records: confirm sequence':'',d.end_on?'end '+d.end_on:''].filter(Boolean).join(' · ');
+       return '<tr><td>'+txt(name||'Unknown')+'</td><td>'+txt(dose||'Not documented')+'</td><td>'+txt(row.occurred_on+' · '+status)+'</td></tr>';
+      }).join('')+'</tbody></table></div>':'<p>No recorded prescription, hold or stop through this date. Verify source; absence does not mean no medication.</p>')+
+     '<p class="hint">If unchanged, edit this visit and mark reviewed, no change. If changed, add a medication record and document reconciliation. No doses are copied or prescribed automatically.</p>';
+   }catch(e){if(participantSubject===sid&&container.isConnected)container.textContent='Could not load medication records: '+e.message;}
+  })();return;
+ }
  const add=event.target.closest('[data-visit-id][data-visit-section]');
  if(add){
   const visit=courseEntryIndex.get(Number(add.dataset.visitId)),section=add.dataset.visitSection;

@@ -9,7 +9,7 @@ const subjects=[1,2].map(id=>({id,study_code:'TEST-STUDY-'+id,screening_code:'TE
 subjects.push({id:3,screening_code:'TEST-SCREEN-3',status:'screened',enrolled_on:null,donor_type:'living',ratg_induction:true,patient_id:'TEST-P-3',cr_number:'TEST-CR-3'});
 const people=[1,2,3].map(id=>({id:'TEST-P-'+id,name:'Synthetic participant '+id,cr_number:'TEST-CR-'+id,study_id:id<3?'TEST-STUDY-'+id:null}));
 const f=(label,type='text',required=false)=>({label,type,required});
-const forms={Q_visit:{title:'Clinical visit / encounter',repeat:'event',supplementary:true,fields:{visit_on:f('Visit date','date',true),visit_type:{...f('Visit type','select',true),choices:['outpatient','unscheduled']},clinical_context:f('Clinical assessment','textarea')}},M_medication:{title:'M. Medication exposure',repeat:'event',supplementary:true,fields:{
+const forms={M_medication:{title:'M. Medication exposure',repeat:'event',supplementary:true,fields:{
  start_on:f('Effective date','date',true),source_reference:f('Source','text',true),
  dose_per_administration:f('Dose','number'),drug:f('Drug'),clinical_visit_id:f('Linked visit','integer')}},
  N_laboratory:{title:'N. Laboratory',repeat:'event',supplementary:true,fields:{sample_on:f('Sample date','date',true)}},
@@ -19,7 +19,8 @@ const forms={Q_visit:{title:'Clinical visit / encounter',repeat:'event',suppleme
    actual_visit_on:f('Visit date','date',true),
    pcr_specimen_code:f('Linked specimen','text')}},
  D_adherence:{title:'D. Study drug adherence',repeat:'event',fields:{
-   visit_on:f('Visit date','date',true),dispensing_slip_code:f('MSS code','text')}}};
+   visit_on:f('Visit date','date',true),dispensing_slip_code:f('MSS code','text')}},
+ Q_visit:{title:'Clinical visit / encounter',repeat:'event',supplementary:true,fields:{visit_on:f('Visit date','date',true),visit_type:{...f('Visit type','select',true),choices:['outpatient','unscheduled']},clinical_context:f('Clinical assessment','textarea')}}};
 
 (async()=>{
  const executablePath=process.env.CMV_TEST_CHROME||
@@ -135,6 +136,7 @@ const forms={Q_visit:{title:'Clinical visit / encounter',repeat:'event',suppleme
       scheduled_month:month,target_on:'2026-11-01'}))};
     if(holdOldPCR&&sid===1){holdOldPCR=false;await new Promise(resolve=>{releaseOldPCR=resolve;});}
    }else if(p==='/api/trial/crf/schema')result={forms};
+   else if(p.endsWith('/visits/223/medications'))result={visit_id:223,records:[{occurred_on:'2026-10-03',review_status:'verified',payload:{drug:'prednisolone',record_type:'prescribed',dose_per_administration:20,dose_unit:'mg',frequency:'once_daily'}}],note:'Recorded regimen only'};
    else if(p.includes('/drafts/')){
     const key=p+'?occurrence_key=NEW';
     if(method==='PUT'){const body=route.request().postDataJSON();writes.push({p,body});
@@ -264,6 +266,10 @@ const forms={Q_visit:{title:'Clinical visit / encounter',repeat:'event',suppleme
   assert.equal(await page.locator('[data-clinical-visit="223"] [data-course-edit="222"]').count(),1,'Medication is linked to correct visit');
   assert.equal(await page.locator('[data-clinical-visit="224"] [data-course-edit="222"]').count(),0,'Medication is not duplicated into second visit');
   assert.equal(await page.locator('[data-course-form="Q_visit"]').count(),1,'Direct new visit action');
+  await page.locator('[data-clinical-visit="223"] summary').filter({hasText:'Medication reconciliation'}).click();
+  await page.click('[data-med-reconcile="223"]');
+  await page.waitForFunction(()=>document.querySelector('[data-med-summary="223"]').textContent.includes('prednisolone'));
+  assert.match(await page.textContent('[data-med-summary="223"]'),/20 mg once daily/);
   await page.locator('[data-clinical-visit="223"] details.study-card > summary').nth(1).click();
   await page.click('#tw-course-records [data-course-edit="222"]');
   await page.waitForFunction(()=>activeTab==='crf'&&$('tw-crf-submit').textContent==='Save changes');

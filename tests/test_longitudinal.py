@@ -83,3 +83,31 @@ def test_visit_link_and_optional_drug_levels():
         mycophenolic_acid_trough_mg_l=2.1, everolimus_trough_ng_ml=4.2))
     assert result["clinical_visit_id"] == 7
     assert result["mycophenolic_acid_trough_mg_l"] == 2.1
+
+
+def test_reconciliation_preserves_same_day_candidates_and_ended_orders():
+    from types import SimpleNamespace
+    from app.trial_crf import medication_reconciliation_rows
+    visit = SimpleNamespace(occurred_on=date(2026, 10, 4))
+    def row(day, drug, kind, **payload):
+        return SimpleNamespace(occurred_on=date(2026, 10, day),
+            payload=dict(drug=drug, record_type=kind, **payload))
+    rows = [row(4, "prednisolone", "withheld"),
+            row(4, "prednisolone", "prescribed"),
+            row(3, "prednisolone", "prescribed"),
+            row(3, "tacrolimus_immediate_release", "administered"),
+            row(2, "valganciclovir", "prescribed", end_on="2026-10-03"),
+            row(1, "other", "discontinued", other_drug="Drug A"),
+            row(1, "other", "prescribed", other_drug="Drug B")]
+    result = medication_reconciliation_rows(rows, visit)
+    assert len(result) == 5
+    assert result[0][2] and result[1][2]
+    assert result[2][1]
+    assert all(item[0].payload["drug"] != "tacrolimus_immediate_release" for item in result)
+
+
+def test_discontinued_medication_does_not_require_dose():
+    data = dict(start_on="2026-10-03", drug="valganciclovir",
+        indication="study_prophylaxis", record_type="discontinued",
+        source_reference="TEST-STOP")
+    assert validate_payload("M_medication", data) == data
