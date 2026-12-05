@@ -59,7 +59,7 @@ panel('tasks','Daily worklist',
 panel('study','Enrollment',
  '<div class="study-columns"><section class="study-card"><h3>1 · Screening</h3>'+
  choose('Registry record','tw-patient',[])+field('Screening date','tw-screen-date','date')+
- field('Informed consent signed','tw-consent-date','date')+
+ field('Informed consent signed (optional at screening)','tw-consent-date','date')+
  field('Signed ICF version','tw-icf')+field('Signed PIS version','tw-pis')+
  choose('Consent language','tw-consent-language',[['','Select recorded language'],['English','English'],['Telugu','Telugu'],['Hindi','Hindi']])+
  field('Consent obtained by','tw-consent-obtained')+
@@ -614,7 +614,7 @@ $('tw-enroll-save').onclick=()=>{void task('tw-status',async()=>{
   enrolled_on:value('tw-enroll-date'),pcr_anchor_on:value('tw-anchor-date'),
   pcr_anchor_basis:value('tw-anchor-basis'),
   reviewed_eligibility_and_consent:$('tw-pi-consent').checked,approved_visit_anchor:$('tw-pi-consent').checked})});
- notify('tw-status','Enrollment approved. Study ID '+(r.study_id||r.subject.study_code)+' assigned permanently; seven PCR orders generated. Continue to randomization.');
+ notify('tw-status','Enrollment recorded. Study ID '+(r.study_id||r.subject.study_code)+' assigned permanently; seven PCR orders generated. '+(r.late_enrollment?'Late timing recorded; check protocol randomization readiness.':'Continue to randomization.'));
  await loadSubjects();
  showEnrollmentStudyId();
  await selectParticipantSubject(r.subject.id);
@@ -941,14 +941,16 @@ function updateEnrollmentReadiness(){
  if(!review)blockers.push('Signed protocol eligibility checklist has not been saved.');
  else if(review.baseline?.requires_source_reverification)
    blockers.push('CMV serostatus changed after eligibility review. Revalidate and save the signed checklist.');
- else if(review.baseline?.is_eligible!==true)
-   blockers.push('Saved checklist marked INELIGIBLE. '+reviewedEligibilityReasons(review).join('; '));
+ else if(review.baseline?.is_eligible!==true){
+   const reasons=reviewedEligibilityReasons(review);
+   const pendingConsent=review.inclusion?.written_consent===false&&reasons.length===1;
+   blockers.push(pendingConsent?'Clinical screening criteria met. Record consent in Screening and finalize eligibility.':'Saved checklist marked INELIGIBLE. '+reasons.join('; '));
+ }
  if(subject?.donor_cmv_igg!=='positive')
    blockers.push('Recorded donor CMV IgG is '+(subject?.donor_cmv_igg||'unavailable')+
     '. Correct only from the verified laboratory source, then revalidate eligibility.');
- if(days!==null&&Number.isFinite(days)&&(days<0||days>10))
-   blockers.push('Protocol timing conflict: enrollment date is '+days+
-    ' days after the documented transplant; allowed interval is 0–10 days. Do not backdate.');
+ if(days!==null&&Number.isFinite(days)&&days<0)
+   blockers.push('Enrollment cannot precede transplantation. Verify the actual date.');
  if(!subject){target.textContent='Select a screened participant.';button.disabled=true;return;}
  if(blockers.length){
   const short=blockers.length===1?blockers[0]:
@@ -972,6 +974,8 @@ function updateEnrollmentReadiness(){
   target.textContent=review?.baseline?.is_eligible===true?
    'Eligibility recorded as eligible. Review consent, transplant date and stratum before confirming enrollment.':
    'Review and save the checklist first. Source verification and trial timing are checked by the server.';
+  if(days!==null&&Number.isFinite(days)&&days>10)
+   target.textContent='Timing note: enrollment is day '+days+' after transplant. Record actual dates; this does not authorize late randomization. The protocol prophylaxis criterion and allocation safeguards remain separate.';
   target.classList.remove('err');
   button.disabled=false;
  }
@@ -1137,10 +1141,12 @@ $('tw-checklist-save').onclick=()=>{void task('tw-status',async()=>{
  }};
  notify('tw-status',r.eligible?
   'Eligible. Confirm enrollment below to generate the Study ID and proceed to randomization.':
+  r.pending_consent?'Clinical screening criteria met. Record consent in Screening, then finalize eligibility.':
   'Ineligible: '+reviewedEligibilityReasons(window.cmvSavedEligibility.assessment).join('; ')+
   '. Enrollment and randomization are unavailable.');
  updateEnrollmentReadiness();
  if(r.eligible)openStudyStage(3);
+ else if(r.pending_consent)openStudyStage(1);
  window.dispatchEvent(new Event('cmv:workflow-updated'));
  if(r.eligible&&!$('tw-progress-step-3'))$('tw-enroll-save').scrollIntoView({block:'center'});
 });};
