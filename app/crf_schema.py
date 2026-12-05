@@ -235,7 +235,7 @@ CRF_FORMS.update({
   "fields":{
    "start_on":field("Dose effective / administration date","date",True),
    "end_on":field("End date, if known (leave blank if continuing)","date"),
-   "record_type":field("Record represents","select",True,["prescribed","administered","patient_reported","withheld"]),
+   "record_type":field("Record represents","select",True,["prescribed","administered","patient_reported","withheld","discontinued"]),
    "drug":field("Medication / distinct formulation","select",True,["valganciclovir","ganciclovir","tacrolimus_immediate_release","tacrolimus_prolonged_release","cyclosporine","mycophenolate_mofetil","mycophenolate_sodium","prednisolone","methylprednisolone","ratg","basiliximab","rituximab","everolimus","sirolimus","ivig","tmp_smx","gcsf","other"]),
    "other_drug":field("Other drug / brand / formulation"),
    "indication":field("Indication","select",True,["study_prophylaxis","cmv_treatment","secondary_prophylaxis","induction","maintenance","rejection_treatment","other_prophylaxis","toxicity_support","other"]),
@@ -337,6 +337,37 @@ CRF_FORMS.update({
 for _form in ("P_transplant","M_medication","N_laboratory","O_infection"):
     CRF_FORMS[_form]["fields"]["additional_notes"]=field(
         "Additional clinical notes / clarification (optional)","textarea")
+# Actual encounters are separate from the protocol's seven scheduled visits.
+CRF_FORMS["Q_visit"] = {
+    "title": "Clinical visit / encounter",
+    "repeat": "event", "supplementary": True,
+    "fields": {
+        "visit_on": field("Actual visit date", "date", True),
+        "visit_type": field("Encounter type", "select", True,
+            ["outpatient", "unscheduled", "readmission", "inpatient_review", "telephone", "other"]),
+        "scheduled_month": field("Related protocol month (optional)", "select",
+            choices=["1","2","3","4","6","9","12"]),
+        "clinical_context": field("Clinical assessment / symptoms / examination", "textarea"),
+        "complications": field("New or ongoing complications (infection, rejection, graft dysfunction, toxicity, TMA, surgical or other)", "textarea"),
+        "management_plan": field("Management plan and treatment changes / rationale", "textarea"),
+        "medication_reconciliation": field("Medication reconciliation status", "select", choices=["reviewed_no_change","reviewed_changes_recorded","not_reviewed"]),
+        "medication_reconciliation_notes": field("Medication reconciliation clarification / discrepancies", "textarea"),
+        "followup_plan": field("Follow-up plan", "textarea"),
+        "source_reference": field("Clinical note / source reference"),
+    }
+}
+# Optional stable link; legacy records remain valid and independently editable.
+VISIT_LINK_SECTIONS = {"M_medication", "N_laboratory", "O_infection", "D_adherence", "E_followup", "H_adverse_event", "I_clinical_outcome"}
+for _section in VISIT_LINK_SECTIONS:
+    CRF_FORMS[_section]["fields"]["clinical_visit_id"] = field(
+        "Linked clinical visit ID (optional; selected from visit timeline)", "integer", minimum=1)
+CRF_FORMS["N_laboratory"]["fields"]["mycophenolic_acid_trough_mg_l"] = field(
+    "Mycophenolic acid trough (mg/L), if obtained", "number", minimum=0)
+CRF_FORMS["N_laboratory"]["fields"]["everolimus_trough_ng_ml"] = field(
+    "Everolimus trough (ng/mL), if obtained", "number", minimum=0)
+CRF_FORMS["N_laboratory"]["fields"]["sirolimus_trough_ng_ml"] = field(
+    "Sirolimus trough (ng/mL), if obtained", "number", minimum=0)
+
 def validate_payload(section:str,payload:dict[str,Any],partial:bool=False)->dict[str,Any]:
     """Validate types without inventing an absent laboratory finding or event."""
     spec=CRF_FORMS.get(section)
@@ -389,7 +420,7 @@ def validate_payload(section:str,payload:dict[str,Any],partial:bool=False)->dict
         if "anc_per_ul" in checked and "wbc_per_ul" in checked and checked["anc_per_ul"]>checked["wbc_per_ul"]:
             raise ValueError("ANC cannot exceed WBC in the same sample; verify units/source")
     if section=="M_medication" and not partial:
-        if checked.get("record_type")!="withheld":
+        if checked.get("record_type") not in ("withheld","discontinued"):
             if not checked.get("dose_per_administration") or not checked.get("dose_unit") or not checked.get("frequency") or not checked.get("route"):
                 raise ValueError("Record a positive dose, unit, frequency and route")
         if checked.get("drug")=="other" and not checked.get("other_drug"):

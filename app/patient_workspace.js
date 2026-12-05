@@ -396,7 +396,7 @@ subnav.setAttribute('aria-label','Patient workflow');
 const subButtons={};
 for(const [route,label] of [
  ['study','Start trial'],['pcr','Visits & PCR'],['drug','Treatment & safety'],
- ['course','Clinical record'],['registry','New patient']]){
+ ['course','Clinical visits'],['registry','New patient']]){
  const b=document.createElement('button');b.type='button';b.id='tw-sub-'+route;
  b.textContent=label;b.onclick=()=>{void tab(route);};subnav.appendChild(b);subButtons[route]=b;
 }

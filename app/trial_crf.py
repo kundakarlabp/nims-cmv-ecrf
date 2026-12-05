@@ -27,7 +27,8 @@ FORM_EDITOR={
  "M_medication":{"pi","consultant","scientist","nurse","pg"},
  "N_laboratory":{"pi","consultant","scientist","nurse","pg","microbiology","technician"},
  "O_infection":{"pi","consultant","scientist","nurse","pg"},
- "P_transplant":{"pi","consultant","scientist","nurse","pg"}
+ "P_transplant":{"pi","consultant","scientist","nurse","pg"},
+ "Q_visit":{"pi","consultant","scientist","nurse","pg"}
 }
 BLINDED_FORM_SECTIONS={"G_cmv_event","H_adverse_event","I_clinical_outcome","L_final_status"}
 REVIEWERS={"pi","consultant","scientist","monitor"}
@@ -66,6 +67,7 @@ def enforce_record_date(subject,event_on,section):
 
 def enrich_from_sources(s,subject,section,payload):
     result=dict(payload)
+    enforce_visit_link(s, subject, result)
     if section=="C_baseline":
         from .randomization import allocation_for, arm_for
         slot=allocation_for(s,subject.id)
@@ -111,8 +113,16 @@ def enrich_from_sources(s,subject,section,payload):
             "quantity_issued":slip.quantity_issued,"issued_on":slip.issued_on.isoformat()}
     return result
 
+def enforce_visit_link(s, subject, payload):
+    visit_id = payload.get("clinical_visit_id")
+    if visit_id is None:
+        return
+    visit = s.get(TrialCRFEntry, visit_id)
+    if not visit or visit.subject_id != subject.id or visit.section != "Q_visit":
+        raise HTTPException(422, "Clinical visit must belong to this participant")
+
 def enforce_source_date(section,payload,event_on):
-    primary={"M_medication":"start_on","N_laboratory":"sample_on","O_infection":"onset_on"}.get(section)
+    primary={"M_medication":"start_on","N_laboratory":"sample_on","O_infection":"onset_on","Q_visit":"visit_on"}.get(section)
     if primary and payload.get(primary) and payload[primary]!=event_on.isoformat():
         raise HTTPException(422,"Timeline date must equal the source start/sample/onset date")
 
@@ -137,7 +147,7 @@ def crf_schema(u:AuthContext=Depends(current)):
         for key in ("allocation_code","assigned_nominal_arm","randomization_on"):
             permitted["C_baseline"]["fields"].pop(key,None)
     return {"crf_version":CRF_VERSION,"protocol_version":PROTOCOL_VERSION,
-        "forms":permitted,"notice":"CRF v3.0 C–L with supplementary dated source-detail logs M–P; no additional mandatory tests or treatment changes"}
+        "forms":permitted,"notice":"CRF v3.0 C–L with supplementary dated source-detail logs M–Q; no additional mandatory tests or treatment changes"}
 
 @router.get("/subjects/{subject_id}/entries")
 def list_forms(subject_id:int,section:str|None=None,
@@ -192,6 +202,49 @@ def clinical_timeline(subject_id:int,before_on:date|None=None,before_id:int|None
         "next_cursor": {"before_on":page[-1].occurred_on,"before_id":page[-1].id} if len(rows)>100 else None,
         "note":"Source records ordered by clinical date. Missing entries do not establish absence of an event or drug exposure."}
 
+def medication_reconciliation_rows(rows, visit):
+    """Latest documented prescription/hold/stop, never an inferred active order."""
+    latest = {}
+    for row in rows:
+        data = row.payload
+        if data.get("record_type") not in {"prescribed", "withheld", "discontinued"}:
+            continue
+        drug = data.get("drug")
+        if not drug:
+            continue
+        key = (drug, " ".join(data.get("other_drug", "").casefold().split()) if drug == "other" else "")
+        latest.setdefault(key, []).append(row)
+    result = []
+    for group in latest.values():
+        # The query is date-descending. Preserve all candidates on the most
+        # recent date: dates alone cannot establish same-day prescribing order.
+        recent = [row for row in group if row.occurred_on == group[0].occurred_on]
+        for row in recent:
+            data = row.payload
+            ended = bool(data.get("end_on") and data["end_on"] < visit.occurred_on.isoformat())
+            result.append((row, ended, len(recent) > 1))
+    return result
+
+@router.get("/subjects/{subject_id}/visits/{visit_id}/medications")
+def visit_medications(subject_id:int,visit_id:int,
+                      u:AuthContext=Depends(current),s:Session=Depends(db)):
+    allow_read(u,"Q_visit")
+    allow_read(u,"M_medication")
+    subject=find_subject(s,subject_id)
+    visit=s.get(TrialCRFEntry,visit_id)
+    if not visit or visit.subject_id!=subject.id or visit.section!="Q_visit":
+        raise HTTPException(404,"Clinical visit not found for this participant")
+    rows=s.scalars(select(TrialCRFEntry).where(
+        TrialCRFEntry.subject_id==subject.id,
+        TrialCRFEntry.section=="M_medication",
+        TrialCRFEntry.occurred_on<=visit.occurred_on
+    ).order_by(TrialCRFEntry.occurred_on.desc(),TrialCRFEntry.id.desc())).all()
+    return {"visit_id":visit.id,"as_of":visit.occurred_on,
+        "records":[dict(visible_entry(row,review_state(s,row)),
+                        recorded_end_before_visit=ended,same_day_ambiguity=ambiguous)
+                   for row,ended,ambiguous in medication_reconciliation_rows(rows,visit)],
+        "note":"Latest documented prescription, hold or stop through this date. Same-day sequence and actual use require clinician reconciliation; no new order is created."}
+
 @router.get("/subjects/{subject_id}/context")
 def subject_context(subject_id:int,u:AuthContext=Depends(current),s:Session=Depends(db)):
     subject=find_subject(s,subject_id)
@@ -218,6 +271,7 @@ def save_draft(subject_id:int,section:str,data:CRFDraftInput,
     allow_write(u,section);subject=find_subject(s,subject_id)
     enforce_record_date(subject,data.occurred_on,section)
     checked=validate_crf(section,data.payload,partial=True)
+    enforce_visit_link(s,subject,checked)
     enforce_source_date(section,checked,data.occurred_on)
     if len(str(checked))>25000:raise HTTPException(413,"Draft too large")
     # Occurrence keys for draft forms: MAIN, M01 etc, or NEW for event work.
