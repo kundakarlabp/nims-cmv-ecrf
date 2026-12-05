@@ -406,7 +406,7 @@ root.insertBefore(subnav,context);
 const study=document.getElementById('study'),columns=study.querySelector('.study-columns');
 const randomCard=document.getElementById('tw-inline-rand-panel');
 columns.appendChild(randomCard);
-const headings=['Screening & consent','Eligibility','Confirm enrollment','Randomization'];
+const headings=['Screening / consent','Eligibility','Confirm enrollment','Randomization'];
 const steps=[];
 for(const [index,card] of [...columns.children].entries()){
  const detail=document.createElement('details');detail.className='tw-progress-stage';
@@ -428,6 +428,9 @@ moreScreening.appendChild(extraHeading);
 const screeningCard=steps[0].querySelector('.study-card');
 const screeningSave=document.getElementById('tw-screen-save');
 screeningCard.insertBefore(moreScreening,screeningSave);
+const screenHint=document.createElement('p');screenHint.className='hint';
+screenHint.textContent='Save every screened patient first, even if CMV status, consent or other details are pending. Return to record consent after reviewing clinical eligibility. No allocation is made at screening.';
+screeningCard.prepend(screenHint);
 for(const id of ['tw-pis','tw-consent-language','tw-consent-obtained','tw-initials',
                  'tw-screen-age','tw-sex','tw-relationship']){
  const control=document.getElementById(id);
@@ -821,18 +824,19 @@ async function updateWorkflow(){
   const eligibility=s?await api('/api/trial/subjects/'+s.id+'/eligibility'):null;
   if(request!==workflowRequest||selected!==id||activeTab!=='study')return;
   const eligible=eligibility?.eligibility?.baseline?.is_eligible===true;
+  const pendingConsent=s?.screening_disposition==='eligible_pending_consent';
   const roleName=document.getElementById('currentRole').textContent.trim();
-  document.getElementById('tw-mark-ineligible').classList.toggle('hide',!s||s.status!=='screened'||eligible||!['pi','consultant','scientist'].includes(roleName));
+  document.getElementById('tw-mark-ineligible').classList.toggle('hide',!s||s.status!=='screened'||eligible||pendingConsent||!['pi','consultant','scientist'].includes(roleName));
   document.getElementById('tw-reopen-screening').classList.toggle('hide',s?.status!=='ineligible'||!['pi','consultant'].includes(roleName));
   document.getElementById('tw-screening-disposition').textContent=recruitmentLabel(s)+(clinical.screening?.disposition_reason?' · '+clinical.screening.disposition_reason:'');
   const checked=Boolean(eligibility?.eligibility);
-  const ineligible=s?.screening_disposition==='ineligible'||(checked&&!eligible&&!eligibility?.eligibility?.baseline?.requires_source_reverification);
+  const ineligible=s?.screening_disposition==='ineligible'||(checked&&!eligible&&!pendingConsent&&!eligibility?.eligibility?.baseline?.requires_source_reverification);
   const randomized=Boolean(clinical.allocation?.randomized);
   const status=[
-   {complete:!!s&&!!s.consent_recorded&&s.status!=='consent_declined',
+   {complete:!!s&&s.status!=='consent_declined',
     blocked:s?.status==='consent_declined',
-    label:s?.status==='consent_declined'?'Consent declined':s?.consent_recorded?'Consent recorded':s?'Consent pending':'Not started'},
-   {complete:eligible,blocked:ineligible,label:eligible?'Confirmed':ineligible?'Ineligible':'Pending review'},
+    label:s?.status==='consent_declined'?'Consent declined':s?.consent_recorded?'Screened · consent recorded':s?'Screened · consent pending':'Not started'},
+   {complete:eligible,blocked:ineligible,label:eligible?'Confirmed':pendingConsent?'Consent pending':ineligible?'Ineligible':'Pending review'},
    {complete:!!s?.enrolled_on,blocked:ineligible||s?.status==='consent_declined',label:s?.enrolled_on?'Enrolled':ineligible?'Not applicable':'Pending'},
    {complete:randomized,blocked:ineligible||s?.status==='consent_declined',label:randomized?'Randomized':ineligible?'Not applicable':'Pending'}
   ];

@@ -104,15 +104,24 @@ def screening_disposition(subject, review=None):
     if baseline.get("is_eligible") is True:
         return "eligible_pending_enrollment"
     if baseline.get("is_eligible") is False:
+        if review and pending_consent_only(review.inclusion,review.exclusion):
+            return "eligible_pending_consent"
         return "ineligible"
     return "pending_review"
 
+
+def pending_consent_only(inclusion,exclusion):
+    return (set(inclusion)==set(INCLUSION_ITEMS) and set(exclusion)==set(EXCLUSION_ITEMS)
+            and inclusion.get("written_consent") is False
+            and all(v is True for k,v in inclusion.items() if k!="written_consent")
+            and all(v is False for v in exclusion.values()))
 
 def subject_view(subject):
     return {
       "id":subject.id,"screening_code":subject.screening_code,"study_code":subject.study_code,
       "status":subject.status,"screening_on":subject.screening_on,
       "enrolled_on":subject.enrolled_on,"pcr_anchor_on":subject.pcr_anchor_on,
+      "days_to_enrollment":(subject.enrolled_on-subject.pcr_anchor_on).days if subject.enrolled_on and subject.pcr_anchor_on else None,
       "pcr_anchor_basis":subject.pcr_anchor_basis,"protocol_reference":subject.protocol_reference,
       "donor_type":subject.donor_type,"ratg_induction":subject.ratg_induction,
       # Preserve each source-verified result; unknown must not be silently
@@ -571,6 +580,7 @@ def eligibility_review(subject_id:int,data:EligibilityReviewIn,
     s.commit()
     return {"subject_id":t.id,"eligible":eligible,
         "reviewed_by":u.user_id,"reviewed_on":data.reviewed_on,
+        "pending_consent":pending_consent_only(incl,excl),
         "note":"A complete checklist is mandatory; no auto-randomization."}
 
 
@@ -717,6 +727,8 @@ def action_worklist(limit:int=Query(default=80,ge=1,le=200),
                         patient.transplant_date and (today-patient.transplant_date).days>10 else
                         "Eligibility documented; investigator must verify enrollment and consent")
                 add(subject,patient,"Enrollment pending",detail,"study",1)
+            elif pending_consent_only(check.inclusion,check.exclusion) and not check.baseline.get("requires_source_reverification"):
+                add(subject,patient,"Consent pending","Clinical screening criteria met; document consent and finalize eligibility before enrollment","study",1)
             else:
                 add(subject,patient,"Eligibility not met",
                     "Saved source review is ineligible; inspect failed protocol criteria before any enrollment",
@@ -819,11 +831,11 @@ def enroll(subject_id:int,data:EnrollmentIn,u:AuthContext=Depends(current),s:Ses
     if not p.transplant_date or data.pcr_anchor_on!=p.transplant_date:
         raise HTTPException(422,"Per protocol v5.0, all seven CMV PCR targets are anchored to verified transplantation date")
     days=(data.enrolled_on-p.transplant_date).days
-    if days<0 or days>10:
-        raise HTTPException(422,
-            f"Enrollment date is {days} days after the transplant date ("
-            f"{p.transplant_date.isoformat()}). Protocol v5.0 permits 0–10 days; "
-            "do not backdate enrollment or override the trial window.")
+    if days<0:
+        raise HTTPException(422,"Enrollment cannot precede transplantation")
+    # Enrollment documentation is distinct from eligibility for prophylaxis
+    # and from authorization to release an allocation. Preserve actual dates.
+    # A late administrative enrollment never overrides the randomization gate.
     if data.enrolled_on>date.today() or data.pcr_anchor_on>date.today():
         raise HTTPException(422,"Study milestone dates cannot be in the future")
     if p.study_id:
@@ -838,13 +850,16 @@ def enroll(subject_id:int,data:EnrollmentIn,u:AuthContext=Depends(current),s:Ses
             specimen_code=code_for(t,"PCR",f"M{month:02d}-A01"),
             target_on=month_date(data.pcr_anchor_on,month),status="planned"))
     audit(s,u,"enroll","trial_subject",str(t.id),p.id,None,
-          subject_view(t),"Enrollment approved; permanent Study ID and seven PCR codes generated; randomization remains separate")
+          subject_view(t),"Enrollment approved; permanent Study ID and seven PCR codes generated; "
+          f"actual transplant-to-enrollment interval {days} days; randomization remains separate"
+          + ("; late enrollment timing flagged, no allocation authorization" if days>10 else ""))
     try:
         s.commit()
     except IntegrityError:
         s.rollback()
         raise HTTPException(409,"Study ID or scheduled PCR already exists; refresh this participant")
-    return {"subject":subject_view(t),"study_id":new_code,"pcr_orders":len(MONTHS)}
+    return {"subject":subject_view(t),"study_id":new_code,"pcr_orders":len(MONTHS),
+            "days_to_enrollment":days,"late_enrollment":days>10}
 
 class ScreeningDecisionIn(BaseModel):
     reason:str=Field(min_length=5,max_length=500)
@@ -860,8 +875,8 @@ def mark_ineligible(subject_id:int,data:ScreeningDecisionIn,u:AuthContext=Depend
     if t.status!="screened" or t.enrolled_on or t.study_code:
         raise HTTPException(409,"Only never-enrolled pending screening may be marked ineligible")
     check=s.get(TrialEligibility,t.id)
-    if check and check.baseline.get("is_eligible") is True:
-        raise HTTPException(409,"Existing signed eligible assessment must be corrected by the investigator first")
+    if check and (check.baseline.get("is_eligible") is True or pending_consent_only(check.inclusion,check.exclusion)) and not check.baseline.get("requires_source_reverification"):
+        raise HTTPException(409,"Existing clinical eligibility assessment must be corrected by the investigator first")
     if s.scalar(select(RandomizationSlot.id).where(RandomizationSlot.subject_id==t.id).limit(1)):
         raise HTTPException(409,"Randomized records cannot be marked ineligible")
     old=as_dict(t)

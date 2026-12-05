@@ -1599,9 +1599,11 @@ def test_enrollment_ineligibility_and_transplant_window_report_specific_reasons(
         h=auth(pi,'testeligibilitywindowpi','TestWindowValidPassword123!')
         late=pi.post(f'/api/trial/subjects/{sid}/enroll',headers=h,json={
             **request,'enrolled_on':'2026-11-21'})
-        assert late.status_code==422
-        assert '0–10 days' in late.text
-        assert '51 days' in late.text
+        assert late.status_code==200,late.text
+        assert late.json()['late_enrollment'] is True
+        assert late.json()['days_to_enrollment']==51
+        assert late.json()['subject']['enrolled_on']=='2026-11-21'
+        assert late.json()['pcr_orders']==7
 
 
 def test_serostatus_correction_requires_source_revalidation_and_audits_notes():
@@ -1943,3 +1945,16 @@ def test_incomplete_screening_reopen_readback_and_reversible_archive():
         assert pi.get(context_url).json()['subject']['screening_disposition']=='pending_review'
         assert pi.get('/api/trial/overview').json()['randomized']==0
         assert pi.get('/api/patients/'+pid).json()['patient']['study_id'] is None
+
+
+def test_pending_consent_is_distinct_from_clinical_ineligibility():
+    from types import SimpleNamespace
+    from app.trial_api import INCLUSION_ITEMS, EXCLUSION_ITEMS, screening_disposition
+    inc={key:True for key in INCLUSION_ITEMS}
+    inc["written_consent"]=False
+    exc={key:False for key in EXCLUSION_ITEMS}
+    subject=SimpleNamespace(status="screened")
+    review=SimpleNamespace(baseline={"is_eligible":False},inclusion=inc,exclusion=exc)
+    assert screening_disposition(subject,review)=="eligible_pending_consent"
+    inc["vgcv_within_10_days"]=False
+    assert screening_disposition(subject,review)=="ineligible"

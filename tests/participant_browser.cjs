@@ -439,9 +439,9 @@ const forms={M_medication:{title:'M. Medication exposure',repeat:'event',supplem
   assert.equal(await page.inputValue('#tw-icf'),'ICF v3');
   assert.equal(await page.inputValue('#tw-screening-notes'),'TEST: protocol screening reviewed from source.');
   await page.fill('#tw-enroll-date','2026-11-21');
-  await page.waitForFunction(()=>$('tw-enroll-save').disabled);
-  assert.match(await page.textContent('#tw-enrollment-readiness'),/0–10 days/,
-   'Invalid transplant-to-enrollment interval must be explained before a clinical write');
+  await page.waitForFunction(()=>!$('tw-enroll-save').disabled&&$('tw-enrollment-readiness').textContent.includes('day 51'));
+  assert.match(await page.textContent('#tw-enrollment-readiness'),/does not authorize late randomization/,
+   'Late actual enrollment is a visible timing note, not an allocation override');
   await page.fill('#tw-enroll-date','2026-10-03');
   await page.waitForFunction(()=>!$('tw-enroll-save').disabled);
   await page.check('#tw-pi-consent');
