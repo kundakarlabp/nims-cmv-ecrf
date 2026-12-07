@@ -2,6 +2,8 @@
 (function(){
 'use strict';
 const root=document.getElementById('workspace'),menu=root.querySelector('.tabs');
+// The study UI is a separate closure; do not call its private helpers here.
+function recruitmentLabel(s){return String(s?.screening_disposition||s?.status||'Registered').replaceAll('_',' ');}
 const context=document.getElementById('tw-participant-context');
 const patientTabs=new Set(['registry','study','randomization','pcr','drug','crf','course','entry','dose']);
 const style=document.createElement('style');
@@ -826,6 +828,7 @@ async function updateWorkflow(){
   const activeException=Boolean(eligibility?.active_exception_criteria?.length);
   const enrollmentException=Boolean(eligibility?.enrollment_exception_criteria?.length);
   const piException=activeException||enrollmentException;
+  const timingApprovalNeeded=s?.status==='enrolled'&&!clinical.allocation?.randomized&&eligibility?.quick_exception_available===true&&!activeException;
   const eligible=eligibility?.eligibility?.baseline?.is_eligible===true||piException;
   const pendingConsent=s?.screening_disposition==='eligible_pending_consent';
   const amendmentPending=s?.screening_disposition==='ineligible_pending_amendment';
@@ -840,9 +843,9 @@ async function updateWorkflow(){
    {complete:!!s&&s.status!=='consent_declined',
     blocked:s?.status==='consent_declined',
     label:s?.status==='consent_declined'?'Consent declined':s?.consent_recorded?'Screened · consent recorded':s?'Screened · consent pending':'Not started'},
-   {complete:eligible,blocked:ineligible,label:eligible?(piException?(activeException?'Exception approved':'Exception approved at enrollment'):'Confirmed'):pendingConsent?'Consent pending':amendmentPending?'Amendment pending':ineligible?'Ineligible':'Pending review'},
+   {complete:eligible&&!timingApprovalNeeded,blocked:ineligible,label:timingApprovalNeeded?'Timing approval required':eligible?(piException?(activeException?'Exception approved':'Exception approved at enrollment'):'Confirmed'):pendingConsent?'Consent pending':amendmentPending?'Amendment pending':ineligible?'Ineligible':'Pending review'},
    {complete:!!s?.enrolled_on,blocked:ineligible||s?.status==='consent_declined',label:s?.enrolled_on?'Enrolled':ineligible?'Not applicable':'Pending'},
-   {complete:randomized,blocked:ineligible||s?.status==='consent_declined'||(!randomized&&enrollmentException&&!activeException),label:randomized?'Randomized':enrollmentException&&!activeException?'Exception timing review required':ineligible?'Not applicable':'Pending'}
+   {complete:randomized,blocked:ineligible||s?.status==='consent_declined'||timingApprovalNeeded||(!randomized&&enrollmentException&&!activeException),label:randomized?'Randomized':timingApprovalNeeded||(enrollmentException&&!activeException)?'Timing approval required':ineligible?'Not applicable':'Pending'}
   ];
   for(let i=0;i<steps.length;i++){
    const stage=status[i];
@@ -859,7 +862,7 @@ async function updateWorkflow(){
   document.getElementById('tw-next-pcr').classList.toggle('done',!!s?.enrolled_on);
   document.getElementById('tw-next-rand').classList.toggle('done',randomized);
   window.cmvRenderTrialCompletion(clinical);
-  const key=(s?.id||'none')+':'+s?.status+':'+eligible+':'+randomized;
+  const key=(s?.id||'none')+':'+s?.status+':'+eligible+':'+randomized+':'+timingApprovalNeeded+':'+activeException;
   if(lastPatient!==id||lastKey!==key){
    let next=status.findIndex(x=>!x.complete&&!x.blocked);
    if(next<0)next=3;

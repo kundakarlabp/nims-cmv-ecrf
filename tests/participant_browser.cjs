@@ -385,6 +385,7 @@ const forms={M_medication:{title:'M. Medication exposure',repeat:'event',supplem
   await page.selectOption('#tw-sex','male');await page.selectOption('#tw-ratg','true');
   await page.click('#tw-screen-save');
   await page.waitForFunction(()=>$('tw-checklist-subject').value==='4'&&$('tw-screened').value==='4');
+  await page.waitForFunction(()=>$('tw-banner-status').textContent==='screened'&&$('tw-result-1').textContent.includes('Screened'));
   assert.match(await page.locator('#tw-checklist-subject option:checked').textContent(),/TEST-CR-4/);
   await page.waitForFunction(()=>$('tw-progress-step-2').open);
   assert.equal(await page.locator('#tw-review-inclusion-count').count(),1);

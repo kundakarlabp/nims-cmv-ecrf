@@ -2116,3 +2116,79 @@ def test_project_scientist_and_named_coordinator_scoped_exception_approval():
         assert accepted.status_code==200,accepted.text
         detail=staff.get(f'/api/trial/subjects/{sid}/eligibility').json()['eligibility']['baseline']['exception_review']
         assert detail['approval_actor_role']=='scientist'
+
+def test_enrolled_late_timing_quick_approval_preserves_historical_checklist(monkeypatch):
+    with TestClient(app) as admin:
+        h=auth(admin)
+        _,sid=setup_synthetic_trial(admin,h)
+        assert admin.post('/api/users',headers=h,json={
+            'username':'timingreviewpi','display_name':'Synthetic PI','role':'pi',
+            'password':'TimingReviewStrongPassword123!'}).status_code==200
+    base=f'/api/trial/subjects/{sid}'
+    approval={'source_reference':'TEST-CLINICAL-SOURCE','reason':'Synthetic discharge based prophylaxis delay',
+              'amendment_reference':'TEST-AMENDMENT','amendment_approval_attested':True,
+              'prophylaxis_not_started':True}
+    with TestClient(app) as pi:
+        h=auth(pi,'timingreviewpi','TimingReviewStrongPassword123!')
+        enrolled=pi.post(base+'/enroll',headers=h,json={
+            'enrolled_on':'2026-10-03','pcr_anchor_on':'2026-10-01',
+            'pcr_anchor_basis':'transplant_date','reviewed_eligibility_and_consent':True,
+            'approved_visit_anchor':True})
+        assert enrolled.status_code==200,enrolled.text
+        original=pi.get(base+'/eligibility',headers=h).json()['eligibility']
+    lock_test_sequence(monkeypatch)
+    from app import randomization as rand
+    monkeypatch.setattr(rand,'CLINICAL_MODE',True)
+    monkeypatch.setattr(rand,'plan_enabled',lambda plan:True)
+    randbase=f'/api/trial/randomization/subjects/{sid}'
+    with TestClient(app) as pi:
+        h=auth(pi,'timingreviewpi','TimingReviewStrongPassword123!')
+        blocked=pi.get(randbase+'/preflight',headers=h).json()
+        assert not blocked['ready'] and 'day 0–10' in blocked['reason']
+    with TestClient(app) as consultant:
+        h=auth(consultant,'testeligibilityconsultant','EligibilityTestPassword123!')
+        assert consultant.post(base+'/quick-exception-approval',headers=h,json=approval).status_code==403
+    with TestClient(app) as staff:
+        h=auth(staff,'syntheticscreener','SyntheticScreenerPassword123!')
+        assert staff.post(base+'/quick-exception-approval',headers=h,json={
+            **approval,'prophylaxis_not_started':False}).status_code==422
+        no_refs={k:v for k,v in approval.items() if k not in {'source_reference','amendment_reference'}}
+        rejected=staff.post(base+'/quick-exception-approval',headers=h,json={**no_refs,'amendment_approval_attested':False})
+        assert rejected.status_code==422,rejected.text
+        accepted=staff.post(base+'/quick-exception-approval',headers=h,json=no_refs)
+        assert accepted.status_code==200,accepted.text
+        assert accepted.json()['approved_exception_criteria']==['vgcv_within_10_days']
+        result=staff.get(base+'/eligibility',headers=h).json()
+        assert result['eligibility']['inclusion']==original['inclusion']
+        assert result['eligibility']['exclusion']==original['exclusion']
+        assert result['eligibility']['reviewed_on']==original['reviewed_on']
+        assert result['eligibility']['baseline']['is_eligible'] is True
+        assert result['active_exception_criteria']==['vgcv_within_10_days']
+        assert result['enrollment_exception_criteria']==[]
+        assert result['eligibility']['baseline']['exception_review']['approval_actor_role']=='scientist'
+        evidence=result['eligibility']['baseline']['exception_review']
+        assert evidence['approval_evidence']=='named_actor_attestation'
+        assert evidence['external_amendment_reference'] is None
+        assert evidence['external_clinical_source_reference'] is None
+        assert evidence['pi_reference']==evidence['electronic_approval_reference']
+        assert evidence['staff_source_reference']==evidence['electronic_approval_reference']
+        # A truthful timely first dose must not block a separately approved late allocation.
+        timely=staff.post(base+'/quick-exception-approval',headers=h,json={
+            **approval,'prophylaxis_not_started':False,'prophylaxis_first_dose_on':'2026-10-02',
+            'prior_regimen':'Synthetic prophylaxis regimen'})
+        assert timely.status_code==200,timely.text
+        timing=staff.get(base+'/eligibility',headers=h).json()
+        assert timing['eligibility']['inclusion']==original['inclusion']
+        assert timing['eligibility']['baseline']['exception_review']['days_to_first_dose']==1
+        assert timing['active_exception_criteria']==['vgcv_within_10_days']
+    with TestClient(app) as pi:
+        h=auth(pi,'timingreviewpi','TimingReviewStrongPassword123!')
+        ready=pi.get(randbase+'/preflight',headers=h)
+        assert ready.json()['ready'] is True,ready.text
+        assigned=pi.post(randbase+'/assign',headers=h,json={
+            'investigator_confirmation':True,'stratification_verified':True,
+            'signed_randomization_source_ref':'TEST-SIGNED-ALLOCATION'})
+        assert assigned.status_code==200,assigned.text
+        assert pi.post(base+'/quick-exception-approval',headers=h,json=approval).status_code==409
+        assert pi.post(randbase+'/assign',headers=h,json={
+            'investigator_confirmation':True,'stratification_verified':True}).status_code==409
