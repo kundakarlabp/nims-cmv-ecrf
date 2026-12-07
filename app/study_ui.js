@@ -1602,7 +1602,7 @@ loadDashboard=async function(){
   ' · '+(build.service||'mode unavailable');
  const valueOrDash=x=>Number.isFinite(Number(x))?Number(x).toLocaleString('en-IN'):'—';
  const rows=[
-  ['Screened',trial?.screened],['Ineligible',trial?.recruitment_status?(trial.recruitment_status.ineligible||0)+(trial.recruitment_status.ineligible_pending_amendment||0):undefined],['Amendment pending',trial?.recruitment_status?trial.recruitment_status.ineligible_pending_amendment||0:undefined],['Enrolled',trial?.ever_enrolled??trial?.enrolled],
+  ['Screened',trial?.screened],['Ineligible',trial?.recruitment_status?(trial.recruitment_status.ineligible||0)+(trial.recruitment_status.ineligible_pending_amendment||0):undefined],['Enrolled',trial?.ever_enrolled??trial?.enrolled],
   ['Randomized',trial?.randomized],['PCR verified',trial?.verified_protocol_pcr_slots]
  ];
  const counts='<div class="tw-overview-metrics">'+rows.map(([label,count])=>
@@ -1614,7 +1614,7 @@ loadDashboard=async function(){
   '<div class="tw-recruit-track" role="progressbar" aria-label="Recruitment progress" '+
   'aria-valuemin="0" aria-valuemax="344" aria-valuenow="'+Math.min(344,randomized)+'">'+
   '<div style="width:'+Math.min(100,100*randomized/344)+'%"></div></div>'+
-  '<p class="hint">Stratified allocation; screening and enrollment are distinct stages.</p></section>':
+  '<p class="hint">Stratified allocation; screening and enrollment are distinct stages. '+(Number(trial?.recruitment_status?.ineligible_pending_amendment)||0)+' awaiting amendment reassessment (included in ineligible count).</p></section>':
   '<p class="hint">Recruitment metrics are temporarily unavailable. <button type="button" id="tw-overview-retry">Retry</button></p>';
  const work=actions?.actions||[];
  const worklist='<section class="tw-compact-overview-card"><div class="tw-section-title">'+
