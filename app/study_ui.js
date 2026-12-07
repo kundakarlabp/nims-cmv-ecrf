@@ -92,7 +92,17 @@ panel('study','Enrollment',
  field('Signed eligibility source reference (optional)','tw-eligibility-source')+
  '<label>Eligibility reviewer notes (optional)<textarea id="tw-eligibility-notes" maxlength="1000" placeholder="Source clarifications or timing details; do not substitute for protocol answers"></textarea></label>'+
  '<p id="tw-eligibility-draft-status" class="hint" role="status" aria-live="polite">Unfinished answers autosave privately until eligibility is confirmed.</p>'+
- '<details class="study-card" id="tw-eligibility-exception-panel"><summary>Screening discrepancy · donor status / delayed prophylaxis</summary>'+
+ '<section class="study-card hide" id="tw-quick-exception-panel"><h4>Approve eligibility exception</h4>'+
+ '<p id="tw-quick-exception-summary" class="hint"></p>'+
+ '<p class="hint">Use the existing signed checklist. Approve for today only; allocation is separate.</p>'+
+ '<label><input id="tw-quick-not-started" type="checkbox" style="width:auto"> Prophylaxis not yet started</label>'+
+ field('Actual first dose date (if started)','tw-quick-first-dose','date')+
+ field('Clinical source reference','tw-quick-source')+
+ '<label>Reason<textarea id="tw-quick-reason" maxlength="1000" placeholder="Document the actual reason for delay or unavailable donor result"></textarea></label>'+
+ field('Approved amendment reference','tw-quick-amendment')+
+ '<label><input id="tw-quick-attest" type="checkbox" style="width:auto"> I confirm the approved amendment covers this exception and the patient remains eligible today.</label>'+
+ btn('Approve exception for today','tw-quick-approve')+'</section>'+
+ '<details class="study-card" id="tw-eligibility-exception-panel"><summary>Detailed screening exception review</summary>'+
  '<p class="hint">Save the factual eligibility checklist first. Record the actual donor result, first-dose date and source below. Staff record the discrepancy; only the named PI, project scientist or designated study coordinator may approve the specific exception under the approved amendment. All other criteria remain mandatory.</p>'+
  choose('Staff decision: consider this R+ patient for inclusion?','tw-exception-staff-decision',[
   ['','Choose recommendation'],['yes','Request eligibility exception approval'],
@@ -873,6 +883,10 @@ async function loadEligibilityReview(){
                    'tw-exception-pi-source','tw-exception-pi-reason','tw-exception-valid-through'])$(id).value='';
  $('tw-exception-not-started').checked=false;$('tw-exception-amendment-attested').checked=false;
  $('tw-exception-status').textContent='No staff/PI exception decision recorded.';
+ $('tw-quick-exception-panel').classList.add('hide');
+ $('tw-eligibility-exception-panel').classList.toggle('hide',!editable);
+ for(const id of ['tw-quick-first-dose','tw-quick-source','tw-quick-reason','tw-quick-amendment'])$(id).value='';
+ $('tw-quick-not-started').checked=false;$('tw-quick-attest').checked=false;
  $('tw-review-on').value=today();
  window.cmvSavedEligibility={sid,assessment:null};
  window.cmvEligibilityDirty=false;
@@ -911,6 +925,24 @@ async function loadEligibilityReview(){
     '; recipient CMV IgG: '+(exception.recorded_recipient_cmv_igg||'unknown')+
     '; actual first-dose day: '+(exception.days_to_first_dose==null?'not documented':exception.days_to_first_dose)+
     (exception.status==='pi_approved_scoped_exception'?'; PI approved until '+exception.valid_through:'; PI approval required for exceptions.');
+ }
+ const subject=studySubjects.find(x=>x.id===sid);
+ const transplant=participantContext?.subject?.id===sid?participantContext.transplant_on:null;
+ const days=transplant?Math.round((Date.parse(today()+'T00:00:00Z')-Date.parse(transplant+'T00:00:00Z'))/86400000):null;
+ const failed=Object.keys(e.inclusion||{}).filter(k=>e.inclusion[k]!==true);
+ const mayApprove=window.currentNamedPi||window.currentProjectScientist||window.currentStudyCoordinator;
+ const enrolledTiming=subject?.status==='enrolled'&&b.is_eligible===true&&(!exception||exception.post_enrollment_timing_review===true)&&days!==null&&days>10;
+ const screenedException=editable&&failed.length>0&&failed.every(k=>['vgcv_within_10_days','donor_cmv_positive'].includes(k));
+ const alreadyAllocated=participantContext?.subject?.id===sid&&participantContext.allocation?.randomized;
+ const showQuick=mayApprove&&!alreadyAllocated&&!b.requires_source_reverification&&Object.values(e.exclusion||{}).every(v=>v===false)&&(enrolledTiming||screenedException);
+ $('tw-quick-exception-panel').classList.toggle('hide',!showQuick);
+ if(showQuick){
+  $('tw-quick-exception-summary').textContent=(days===null?'':('Post-transplant day '+days+' · '))+(enrolledTiming?'Already enrolled. Only timing approval is needed.':'Signed eligibility contains a permitted exception.')+(r.active_exception_criteria?.length?' · Approval active today.':'');
+  $('tw-quick-source').value=exception?.staff_source_reference||'';
+  $('tw-quick-reason').value=exception?.staff_reason||'';
+  $('tw-quick-amendment').value=exception?.pi_reference||'';
+  $('tw-quick-first-dose').value=exception?.prophylaxis_first_dose_on||'';
+  $('tw-quick-not-started').checked=exception?.prophylaxis_not_started===true;
  }
  if(editable)prefillObjectiveEligibility();updateEligibilityProgress();updateEnrollmentReadiness();
  if(editable)await restoreEligibilityDraft(request,sid);else eligibilityDraftStatus('Saved historical eligibility · read only');
@@ -1106,6 +1138,25 @@ $('tw-exception-staff-save').onclick=()=>{void task('tw-status',async()=>{
  await loadSubjects();await loadEligibilityReview();
  window.dispatchEvent(new Event('cmv:workflow-updated'));
  notify('tw-status','Screening discrepancy saved. PI, project scientist or coordinator approval is required to enroll under an exception.');
+});};
+$('tw-quick-not-started').onchange=()=>{if($('tw-quick-not-started').checked)$('tw-quick-first-dose').value='';};
+$('tw-quick-first-dose').onchange=()=>{if(value('tw-quick-first-dose'))$('tw-quick-not-started').checked=false;};
+$('tw-quick-approve').onclick=()=>{void task('tw-status',async()=>{
+ const sid=n('tw-checklist-subject'),patient=selected;
+ const subject=studySubjects.find(x=>x.id===sid&&x.patient_id===patient);
+ if(!subject)throw Error('Select the correct participant first');
+ const source=value('tw-quick-source'),reason=value('tw-quick-reason'),amendment=value('tw-quick-amendment');
+ if(source.length<3||reason.length<12||amendment.length<3)throw Error('Enter clinical source, reason and approved amendment reference');
+ if(!$('tw-quick-attest').checked)throw Error('Confirm the approved amendment and current eligibility');
+ if(!confirm('Approve this participant’s exception for today? This does not randomize the patient.'))return;
+ await api('/api/trial/subjects/'+sid+'/quick-exception-approval',{method:'POST',body:JSON.stringify({
+  source_reference:source,reason,amendment_reference:amendment,amendment_approval_attested:true,
+  prophylaxis_first_dose_on:value('tw-quick-first-dose')||null,prophylaxis_not_started:$('tw-quick-not-started').checked})});
+ if(selected!==patient||n('tw-checklist-subject')!==sid)return;
+ await loadSubjects();await loadEligibilityReview();
+ window.dispatchEvent(new Event('cmv:workflow-updated'));
+ notify('tw-status','Exception approved for today. '+(subject.status==='enrolled'?'Continue to randomization.':'Continue to enrollment.'));
+ openStudyStage(subject.status==='enrolled'?4:3);
 });};
 $('tw-exception-pi-save').onclick=()=>{void task('tw-status',async()=>{
  const sid=n('tw-checklist-subject'),decision=value('tw-exception-pi-decision');
