@@ -389,7 +389,7 @@ const forms={M_medication:{title:'M. Medication exposure',repeat:'event',supplem
   await page.waitForFunction(()=>$('tw-progress-step-2').open);
   assert.equal(await page.locator('#tw-review-inclusion-count').count(),1);
   assert.equal(await page.locator('#tw-eligibility-exception-panel').count(),1,
-   'R+ donor-status and timing discrepancies have a dedicated review section');
+   'Donor-status and timing discrepancies have a dedicated staff entry section');
   assert.equal(await page.locator('#tw-exception-first-dose').count(),1,
    'Actual prophylaxis-start date is captured separately from enrollment date');
   assert.equal(await page.locator('#tw-exception-staff-save').count(),1);

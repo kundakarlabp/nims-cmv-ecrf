@@ -1723,7 +1723,7 @@ def test_eligibility_exception_review_records_staff_and_pi_without_bypassing_v5(
             'prophylaxis_first_dose_on':'2026-10-15',
             'prior_regimen':'TEST-REGIMEN'})
         assert recorded.status_code==200,recorded.text
-        assert recorded.json()['status']=='pending_pi_review'
+        assert recorded.json()['status']=='requires_approved_protocol_amendment'
         data=consultant.get(f'/api/trial/subjects/{sid}/eligibility').json()['eligibility']
         assert data['baseline']['is_eligible'] is False
         item=data['baseline']['exception_review']
@@ -1731,6 +1731,7 @@ def test_eligibility_exception_review_records_staff_and_pi_without_bypassing_v5(
         assert item['recorded_recipient_cmv_igg']=='positive'
         assert item['days_to_first_dose']==14
         assert item['pre_randomization_regimen']=='TEST-REGIMEN'
+        assert consultant.get(f'/api/trial/subjects/{sid}').json()['screening_disposition']=='ineligible_pending_amendment'
         rereview=consultant.put(f'/api/trial/subjects/{sid}/eligibility',
             headers=h,json={
                 'inclusion':inclusion,'exclusion':{k:False for k in EXCLUSION_ITEMS},
@@ -1739,7 +1740,7 @@ def test_eligibility_exception_review_records_staff_and_pi_without_bypassing_v5(
                 'baseline_cbc_on':'2026-10-02','reviewed_on':'2026-10-03'})
         assert rereview.status_code==200 and rereview.json()['eligible'] is False
         assert consultant.get(f'/api/trial/subjects/{sid}/eligibility').json()[
-            'eligibility']['baseline']['exception_review']['status']=='pending_pi_review'
+            'eligibility']['baseline']['exception_review']['status']=='requires_approved_protocol_amendment'
         pi_review_url=f'/api/trial/subjects/{sid}/eligibility-exception-pi-review'
         assert consultant.post(pi_review_url,headers=h,json={
             'support_inclusion':True,'supporting_reference':'TEST-PI',

@@ -92,24 +92,24 @@ panel('study','Enrollment',
  field('Signed eligibility source reference (optional)','tw-eligibility-source')+
  '<label>Eligibility reviewer notes (optional)<textarea id="tw-eligibility-notes" maxlength="1000" placeholder="Source clarifications or timing details; do not substitute for protocol answers"></textarea></label>'+
  '<p id="tw-eligibility-draft-status" class="hint" role="status" aria-live="polite">Unfinished answers autosave privately until eligibility is confirmed.</p>'+
- '<details class="study-card" id="tw-eligibility-exception-panel"><summary>R+ donor-status / timing discrepancy review</summary>'+
- '<p class="hint">Record the factual donor result and actual prophylaxis-start date. A staff or PI recommendation does not change protocol v5.0 eligibility. A substantial amendment requires NIEC approval before allocation under revised rules.</p>'+
+ '<details class="study-card" id="tw-eligibility-exception-panel"><summary>Screening discrepancy · donor status / delayed prophylaxis</summary>'+
+ '<p class="hint">Save the factual eligibility checklist first. Record the actual donor result, first-dose date and source below. Staff may document this without a separate PI assessment; revised allocation requires approved protocol criteria.</p>'+
  choose('Staff decision: consider this R+ patient for inclusion?','tw-exception-staff-decision',[
-  ['','Choose recommendation'],['yes','Yes — send to PI for amendment review'],
-  ['no','No — record screen failure']])+
+  ['','Choose recommendation'],['yes','Retain candidate for amendment review'],
+  ['no','Do not recommend recruitment']])+
  field('First actual valganciclovir prophylaxis dose date (if documented)','tw-exception-first-dose','date')+
  field('Source reference for CMV serology / actual prophylaxis','tw-exception-source')+
  '<label>Pre-randomisation antiviral regimen (if any)<input id="tw-exception-regimen" maxlength="250" placeholder="Document the actual regimen or leave blank if not recorded"></label>'+
  '<label>Reason / clinical evidence<textarea id="tw-exception-reason" maxlength="1000" placeholder="Explain donor status and/or delayed start; do not backdate"></textarea></label>'+
- btn('Record staff recommendation (no allocation)','tw-exception-staff-save')+
- '<div id="tw-exception-status" class="status" role="status" aria-live="polite">No staff/PI exception decision recorded.</div>'+
- '<h4>PI assessment</h4>'+
+ btn('Save screening discrepancy','tw-exception-staff-save')+
+ '<div id="tw-exception-status" class="status" role="status" aria-live="polite">No screening discrepancy recorded.</div>'+
+ '<details><summary>Optional historical / PI amendment assessment</summary>'+
  choose('PI decision','tw-exception-pi-decision',[
   ['','Choose decision'],['yes','Support proposed protocol amendment'],
   ['no','Decline this recruitment exception']])+
  field('PI supporting source / amendment reference','tw-exception-pi-source')+
  '<label>PI rationale<textarea id="tw-exception-pi-reason" maxlength="1000"></textarea></label>'+
- btn('Record PI assessment (no allocation)','tw-exception-pi-save')+'</details>'+
+ btn('Record PI assessment (no allocation)','tw-exception-pi-save')+'</details></details>'+
  btn('Save completed eligibility review','tw-checklist-save')+'</section>'+
  '<section class="study-card"><h3>3 · Enrollment verification</h3>'+
  choose('Screened subject','tw-screened',[])+field('Enrollment date','tw-enroll-date','date')+
@@ -944,7 +944,7 @@ function updateEnrollmentReadiness(){
  else if(review.baseline?.is_eligible!==true){
    const reasons=reviewedEligibilityReasons(review);
    const pendingConsent=review.inclusion?.written_consent===false&&reasons.length===1;
-   blockers.push(pendingConsent?'Clinical screening criteria met. Record consent in Screening and finalize eligibility.':'Saved checklist marked INELIGIBLE. '+reasons.join('; '));
+   blockers.push(pendingConsent?'Clinical screening criteria met. Record consent in Screening and finalize eligibility.':review.baseline?.exception_review?.staff_recommend_inclusion?'Screening discrepancy recorded; approved amendment required before allocation. '+reasons.join('; '):'Saved checklist marked INELIGIBLE. '+reasons.join('; '));
  }
  if(subject?.donor_cmv_igg!=='positive')
    blockers.push('Recorded donor CMV IgG is '+(subject?.donor_cmv_igg||'unavailable')+
@@ -1093,7 +1093,7 @@ $('tw-exception-staff-save').onclick=()=>{void task('tw-status',async()=>{
    source_reference:source,reason,
    prior_regimen:value('tw-exception-regimen')||null})});
  await loadEligibilityReview();
- notify('tw-status','Staff assessment documented with its source and date. PI review and approved protocol are still required for exceptions.');
+ notify('tw-status','Screening discrepancy saved. No separate PI assessment is required to retain this candidate; allocation requires approved eligibility.');
 });};
 $('tw-exception-pi-save').onclick=()=>{void task('tw-status',async()=>{
  const sid=n('tw-checklist-subject'),decision=value('tw-exception-pi-decision');
@@ -1602,7 +1602,7 @@ loadDashboard=async function(){
   ' · '+(build.service||'mode unavailable');
  const valueOrDash=x=>Number.isFinite(Number(x))?Number(x).toLocaleString('en-IN'):'—';
  const rows=[
-  ['Screened',trial?.screened],['Ineligible',trial?.recruitment_status?trial.recruitment_status.ineligible||0:undefined],['Enrolled',trial?.ever_enrolled??trial?.enrolled],
+  ['Screened',trial?.screened],['Ineligible',trial?.recruitment_status?(trial.recruitment_status.ineligible||0)+(trial.recruitment_status.ineligible_pending_amendment||0):undefined],['Amendment pending',trial?.recruitment_status?trial.recruitment_status.ineligible_pending_amendment||0:undefined],['Enrolled',trial?.ever_enrolled??trial?.enrolled],
   ['Randomized',trial?.randomized],['PCR verified',trial?.verified_protocol_pcr_slots]
  ];
  const counts='<div class="tw-overview-metrics">'+rows.map(([label,count])=>
