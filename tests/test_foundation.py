@@ -2152,7 +2152,10 @@ def test_enrolled_late_timing_quick_approval_preserves_historical_checklist(monk
         h=auth(staff,'syntheticscreener','SyntheticScreenerPassword123!')
         assert staff.post(base+'/quick-exception-approval',headers=h,json={
             **approval,'prophylaxis_not_started':False}).status_code==422
-        accepted=staff.post(base+'/quick-exception-approval',headers=h,json=approval)
+        no_refs={k:v for k,v in approval.items() if k not in {'source_reference','amendment_reference'}}
+        rejected=staff.post(base+'/quick-exception-approval',headers=h,json={**no_refs,'amendment_approval_attested':False})
+        assert rejected.status_code==422,rejected.text
+        accepted=staff.post(base+'/quick-exception-approval',headers=h,json=no_refs)
         assert accepted.status_code==200,accepted.text
         assert accepted.json()['approved_exception_criteria']==['vgcv_within_10_days']
         result=staff.get(base+'/eligibility',headers=h).json()
@@ -2163,6 +2166,12 @@ def test_enrolled_late_timing_quick_approval_preserves_historical_checklist(monk
         assert result['active_exception_criteria']==['vgcv_within_10_days']
         assert result['enrollment_exception_criteria']==[]
         assert result['eligibility']['baseline']['exception_review']['approval_actor_role']=='scientist'
+        evidence=result['eligibility']['baseline']['exception_review']
+        assert evidence['approval_evidence']=='named_actor_attestation'
+        assert evidence['external_amendment_reference'] is None
+        assert evidence['external_clinical_source_reference'] is None
+        assert evidence['pi_reference']==evidence['electronic_approval_reference']
+        assert evidence['staff_source_reference']==evidence['electronic_approval_reference']
         # A truthful timely first dose must not block a separately approved late allocation.
         timely=staff.post(base+'/quick-exception-approval',headers=h,json={
             **approval,'prophylaxis_not_started':False,'prophylaxis_first_dose_on':'2026-10-02',
