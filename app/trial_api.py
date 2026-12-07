@@ -824,9 +824,9 @@ def review_eligibility_exception_pi(subject_id:int,data:EligibilityExceptionPIRe
 class QuickExceptionApprovalIn(BaseModel):
     prophylaxis_first_dose_on:date|None=None
     prophylaxis_not_started:bool=False
-    source_reference:str=Field(min_length=3,max_length=120)
+    source_reference:str|None=Field(default=None,min_length=3,max_length=120)
     reason:str=Field(min_length=12,max_length=1000)
-    amendment_reference:str=Field(min_length=3,max_length=120)
+    amendment_reference:str|None=Field(default=None,min_length=3,max_length=120)
     amendment_approval_attested:Literal[True]
     prior_regimen:str|None=Field(default=None,max_length=250)
 
@@ -856,14 +856,26 @@ def quick_exception_approval(subject_id:int,data:QuickExceptionApprovalIn,
         or (previous and previous.get("post_enrollment_timing_review") is not True)
         or not t.enrolled_on or not t.study_code or not t.confirmed_by):
         raise HTTPException(422,"Use investigator review for an existing enrollment exception or nonstandard checklist")
+    if len(data.reason.strip())<12:
+        raise HTTPException(422,"Enter the actual exception reason")
     if data.prophylaxis_not_started and data.prophylaxis_first_dose_on:
         raise HTTPException(422,"Choose not started or actual first-dose date, not both")
     first=data.prophylaxis_first_dose_on
     if first and not p.transplant_date<=first<=today:
         raise HTTPException(422,"Actual first-dose date must be between transplant and today")
     stamp=now().isoformat()
+    # Reference the actual electronic decision, not a fictitious external document.
+    # The named approver explicitly attests amendment coverage; external references
+    # are retained when supplied but never inferred from this attestation.
+    electronic_ref=f"eCRF exception {t.id} {stamp}"
+    source_ref=data.source_reference or previous.get("external_clinical_source_reference")
+    amendment_ref=data.amendment_reference or previous.get("external_amendment_reference")
     exception={
-        "staff_recommend_inclusion":True,"staff_source_reference":data.source_reference,
+        "staff_recommend_inclusion":True,"staff_source_reference":source_ref or electronic_ref,
+        "external_clinical_source_reference":source_ref,
+        "external_amendment_reference":amendment_ref,
+        "approval_evidence":"named_actor_attestation",
+        "electronic_approval_reference":electronic_ref,
         "staff_reason":data.reason,"staff_actor_id":u.user_id,"staff_recorded_at":stamp,
         "recorded_donor_cmv_igg":t.donor_cmv_igg,"recorded_recipient_cmv_igg":t.recipient_cmv_igg,
         "transplant_on":p.transplant_date.isoformat(),
@@ -874,7 +886,7 @@ def quick_exception_approval(subject_id:int,data:QuickExceptionApprovalIn,
         "post_enrollment_timing_review":post_enrollment,
         "pi_decision":"approve_scoped_exception","pi_actor_id":u.user_id,
         "approval_actor_role":actor.role if actor.role in {"scientist","study_coordinator"} and not actor.pi_authorized else "pi",
-        "pi_reviewed_at":stamp,"pi_reference":data.amendment_reference,"pi_reason":data.reason,
+        "pi_reviewed_at":stamp,"pi_reference":amendment_ref or electronic_ref,"pi_reason":data.reason,
         "status":"pi_approved_scoped_exception","amendment_approval_attested":True,
         "pi_approved_on":today.isoformat(),"valid_through":today.isoformat(),
     }
