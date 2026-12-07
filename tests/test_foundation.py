@@ -1685,7 +1685,7 @@ def test_serostatus_correction_requires_source_revalidation_and_audits_notes():
         assert refused.status_code==409
 
 
-def test_eligibility_exception_review_records_staff_and_pi_without_bypassing_v5():
+def test_eligibility_exception_review_records_staff_and_pi_without_bypassing_v5(monkeypatch):
     """R+ broadening and late first-dose requests stay out of randomization until approved."""
     from app.trial_api import INCLUSION_ITEMS, EXCLUSION_ITEMS
     with TestClient(app) as admin:
@@ -1771,6 +1771,49 @@ def test_eligibility_exception_review_records_staff_and_pi_without_bypassing_v5(
         latest=consultant.get(f'/api/trial/subjects/{sid}/eligibility').json()[
             'eligibility']['baseline']['exception_review']
         assert latest['pi_decision'] is None
+        assert consultant.post(endpoint,headers=h,json={
+            'recommend_inclusion':True,'source_reference':'TEST-NEW-SOURCE',
+            'reason':'Recorded late prophylaxis and unavailable donor test',
+            'prophylaxis_first_dose_on':'2026-10-15'}).status_code==200
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
+    today=datetime.now(ZoneInfo("Asia/Kolkata")).date().isoformat()
+    approval={'support_inclusion':True,'supporting_reference':'TEST-NIEC-DECISION',
+              'review_reason':'Synthetic scoped eligibility exception approval',
+              'amendment_approval_attested':True,'valid_through':today}
+    with TestClient(app) as consultant:
+        h=auth(consultant,'testeligibilityconsultant','EligibilityTestPassword123!')
+        assert consultant.post(pi_review_url,headers=h,json=approval).status_code==403
+    with TestClient(app) as pi:
+        h=auth(pi,'exceptionreviewpi','ExceptionReviewStrongPassword123!')
+        accepted=pi.post(pi_review_url,headers=h,json=approval)
+        assert accepted.status_code==200,accepted.text
+        assert accepted.json()['status']=='pi_approved_scoped_exception'
+        assert set(accepted.json()['approved_exception_criteria'])=={'donor_cmv_positive','vgcv_within_10_days'}
+        assert pi.get(f'/api/trial/subjects/{sid}').json()['screening_disposition']=='eligible_with_pi_exception'
+        assert pi.get(f'/api/trial/subjects/{sid}/eligibility').json()['eligibility']['baseline']['is_eligible'] is False
+        enrolled=pi.post(f'/api/trial/subjects/{sid}/enroll',headers=h,json={
+            'enrolled_on':today,'pcr_anchor_on':'2026-10-01','pcr_anchor_basis':'transplant_date',
+            'reviewed_eligibility_and_consent':True,'approved_visit_anchor':True})
+        assert enrolled.status_code==200,enrolled.text
+        assert enrolled.json()['pcr_orders']==7
+        assert enrolled.json()['subject']['donor_cmv_igg']=='unknown'
+    lock_test_sequence(monkeypatch)
+    from app import randomization as rand
+    # Only the synthetic sequence activation guard is substituted. Exercise the
+    # actual clinical timing branch and persisted scoped exception.
+    monkeypatch.setattr(rand,'CLINICAL_MODE',True)
+    monkeypatch.setattr(rand,'plan_enabled',lambda plan:True)
+    with TestClient(app) as pi:
+        h=auth(pi,'exceptionreviewpi','ExceptionReviewStrongPassword123!')
+        base=f'/api/trial/randomization/subjects/{sid}'
+        ready=pi.get(base+'/preflight')
+        assert ready.json()['ready'] is True,ready.text
+        allocated=pi.post(base+'/assign',headers=h,json={
+            'investigator_confirmation':True,'stratification_verified':True})
+        assert allocated.status_code==200,allocated.text
+        assert pi.post(base+'/assign',headers=h,json={
+            'investigator_confirmation':True,'stratification_verified':True}).status_code==409
 
 
 def test_signed_crf_evidence_and_verification_labels_are_not_digital_signoffs():
@@ -1959,3 +2002,36 @@ def test_pending_consent_is_distinct_from_clinical_ineligibility():
     assert screening_disposition(subject,review)=="eligible_pending_consent"
     inc["vgcv_within_10_days"]=False
     assert screening_disposition(subject,review)=="ineligible"
+
+
+def test_pi_exception_scope_preserves_original_checklist_and_other_gates():
+    from types import SimpleNamespace
+    from app.trial_api import INCLUSION_ITEMS,EXCLUSION_ITEMS,scoped_exception_criteria,approved_exception_criteria
+    from datetime import date
+    transplant=date(2026,10,1); approved=date(2026,10,15)
+    subject=SimpleNamespace(donor_cmv_igg="unknown",recipient_cmv_igg="positive",consent_on=date(2026,10,2),consent_version="TEST")
+    incl={k:True for k in INCLUSION_ITEMS};incl.update(donor_cmv_positive=False,vgcv_within_10_days=False)
+    exc={k:False for k in EXCLUSION_ITEMS}
+    exception=dict(staff_recommend_inclusion=True,recorded_donor_cmv_igg="unknown",recorded_recipient_cmv_igg="positive",transplant_on=transplant.isoformat(),prophylaxis_first_dose_on="2026-10-15",status="pi_approved_scoped_exception",pi_decision="approve_scoped_exception",pi_actor_id="TEST-PI",pi_reference="TEST-NIEC",amendment_approval_attested=True,approved_criteria=["donor_cmv_positive","vgcv_within_10_days"],pi_approved_on=approved.isoformat(),valid_through="2026-10-16")
+    review=SimpleNamespace(inclusion=incl,exclusion=exc,reviewed_on=approved,baseline=dict(is_eligible=False,exception_review=exception))
+    expected={"donor_cmv_positive","vgcv_within_10_days"}
+    assert scoped_exception_criteria(subject,review,transplant,approved)==expected
+    assert approved_exception_criteria(subject,review,transplant,approved)==expected
+    assert review.baseline["is_eligible"] is False and incl["donor_cmv_positive"] is False
+    assert not approved_exception_criteria(subject,review,transplant,date(2026,10,17))
+    assert not approved_exception_criteria(subject,review,transplant,date(2026,10,14))
+    exc["ongoing_dialysis"]=True
+    assert not approved_exception_criteria(subject,review,transplant,approved)
+    exc["ongoing_dialysis"]=False
+    incl["written_consent"]=False
+    assert not approved_exception_criteria(subject,review,transplant,approved)
+    incl["written_consent"]=True
+    subject.donor_cmv_igg="negative"
+    assert not approved_exception_criteria(subject,review,transplant,approved)
+    subject.donor_cmv_igg="unknown"
+    exception["prophylaxis_first_dose_on"]=None
+    assert not approved_exception_criteria(subject,review,transplant,approved)
+    exception["prophylaxis_not_started"]=True
+    assert approved_exception_criteria(subject,review,transplant,approved)==expected
+    review.baseline["requires_source_reverification"]=True
+    assert not approved_exception_criteria(subject,review,transplant,approved)
