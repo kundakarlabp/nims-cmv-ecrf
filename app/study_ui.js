@@ -93,9 +93,9 @@ panel('study','Enrollment',
  '<label>Eligibility reviewer notes (optional)<textarea id="tw-eligibility-notes" maxlength="1000" placeholder="Source clarifications or timing details; do not substitute for protocol answers"></textarea></label>'+
  '<p id="tw-eligibility-draft-status" class="hint" role="status" aria-live="polite">Unfinished answers autosave privately until eligibility is confirmed.</p>'+
  '<details class="study-card" id="tw-eligibility-exception-panel"><summary>Screening discrepancy · donor status / delayed prophylaxis</summary>'+
- '<p class="hint">Save the factual eligibility checklist first. Record the actual donor result, first-dose date and source below. Staff record the discrepancy; only the named PI or designated study coordinator may approve the specific exception under the approved amendment. All other criteria remain mandatory.</p>'+
+ '<p class="hint">Save the factual eligibility checklist first. Record the actual donor result, first-dose date and source below. Staff record the discrepancy; only the named PI, project scientist or designated study coordinator may approve the specific exception under the approved amendment. All other criteria remain mandatory.</p>'+
  choose('Staff decision: consider this R+ patient for inclusion?','tw-exception-staff-decision',[
-  ['','Choose recommendation'],['yes','Request PI / coordinator exception approval'],
+  ['','Choose recommendation'],['yes','Request eligibility exception approval'],
   ['no','Do not recommend recruitment']])+
  field('First actual valganciclovir prophylaxis dose date (if documented)','tw-exception-first-dose','date')+
  '<label><input id="tw-exception-not-started" type="checkbox" style="width:auto"> Prophylaxis not yet started</label>'+
@@ -104,8 +104,8 @@ panel('study','Enrollment',
  '<label>Reason / clinical evidence<textarea id="tw-exception-reason" maxlength="1000" placeholder="Explain donor status and/or delayed start; do not backdate"></textarea></label>'+
  btn('Save screening discrepancy','tw-exception-staff-save')+
  '<div id="tw-exception-status" class="status" role="status" aria-live="polite">No screening discrepancy recorded.</div>'+
- '<details id="tw-pi-exception-controls"><summary>PI / study coordinator exception approval</summary>'+
- choose('PI decision','tw-exception-pi-decision',[
+ '<details id="tw-pi-exception-controls"><summary>PI / project scientist / coordinator exception approval</summary>'+
+ choose('Approval decision','tw-exception-pi-decision',[
   ['','Choose decision'],['yes','Approve named exception under NIEC amendment'],
   ['no','Decline this recruitment exception']])+
  field('Approver supporting source / amendment reference','tw-exception-pi-source')+
@@ -290,7 +290,7 @@ function setRole(){
   ['tw-dispense-save',['pharmacy']],['tw-return-save',['pharmacy']],
   ['tw-invite-save',['pi','admin']]
  ])$(id).classList.toggle('hide',!roles.includes(r)&&!window.currentWorkspaceFullAccess);
- $('tw-pi-exception-controls').classList.toggle('hide',!(window.currentNamedPi||window.currentStudyCoordinator));
+ $('tw-pi-exception-controls').classList.toggle('hide',!(window.currentNamedPi||window.currentStudyCoordinator||window.currentProjectScientist));
  if(window.currentWorkspaceFullAccess){
   $('btnstaff').classList.toggle('hide',!window.currentAdmin&&!window.currentPiAuthorized);
   const option=Array.from($('tw-role').options).find(o=>o.value==='randomization_custodian');
@@ -1105,22 +1105,22 @@ $('tw-exception-staff-save').onclick=()=>{void task('tw-status',async()=>{
    prior_regimen:value('tw-exception-regimen')||null})});
  await loadSubjects();await loadEligibilityReview();
  window.dispatchEvent(new Event('cmv:workflow-updated'));
- notify('tw-status','Screening discrepancy saved. Named PI approval is required to enroll under an exception.');
+ notify('tw-status','Screening discrepancy saved. PI, project scientist or coordinator approval is required to enroll under an exception.');
 });};
 $('tw-exception-pi-save').onclick=()=>{void task('tw-status',async()=>{
  const sid=n('tw-checklist-subject'),decision=value('tw-exception-pi-decision');
- if(!sid||!['yes','no'].includes(decision))throw Error('Select a screened subject and a PI decision');
+ if(!sid||!['yes','no'].includes(decision))throw Error('Select a screened subject and an approval decision');
  const source=value('tw-exception-pi-source'),reason=value('tw-exception-pi-reason');
- if(source.length<3||reason.length<12)throw Error('Enter PI source reference and rationale');
+ if(source.length<3||reason.length<12)throw Error('Enter approval source reference and rationale');
  if(decision==='yes'&&(!$('tw-exception-amendment-attested').checked||!value('tw-exception-valid-through')))throw Error('Confirm approved amendment and latest permitted randomization date');
- if(!confirm('Record the participant-specific PI decision? Allocation remains a separate step.'))return;
+ if(!confirm('Record the participant-specific exception decision? Allocation remains a separate step.'))return;
  await api('/api/trial/subjects/'+sid+'/eligibility-exception-pi-review',{
   method:'POST',body:JSON.stringify({support_inclusion:decision==='yes',
    supporting_reference:source,review_reason:reason,amendment_approval_attested:$('tw-exception-amendment-attested').checked,
    valid_through:value('tw-exception-valid-through')||null})});
  await loadSubjects();await loadEligibilityReview();
  window.dispatchEvent(new Event('cmv:workflow-updated'));
- notify('tw-status',decision==='yes'?'PI exception approved. Continue to enrollment.':'PI exception declined.');
+ notify('tw-status',decision==='yes'?'Eligibility exception approved. Continue to enrollment.':'Eligibility exception declined.');
  if(decision==='yes')openStudyStage(3);
 });};
 $('tw-checklist-save').onclick=()=>{void task('tw-status',async()=>{
