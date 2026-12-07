@@ -103,7 +103,8 @@ panel('study','Enrollment',
  field('Clinical source reference (optional)','tw-quick-source')+
  field('Approved amendment reference (optional)','tw-quick-amendment')+'</details>'+
  '<label><input id="tw-quick-attest" type="checkbox" style="width:auto"> I confirm the approved amendment covers this exception and the patient remains eligible today.</label>'+
- btn('Approve exception for today','tw-quick-approve')+'</section>'+
+ btn('Approve exception for today','tw-quick-approve')+
+ '<div id="tw-quick-status" class="status hide" role="status" aria-live="polite"></div></section>'+
  '<details class="study-card" id="tw-eligibility-exception-panel"><summary>Detailed screening exception review</summary>'+
  '<p class="hint">Save the factual eligibility checklist first. Record the actual donor result, first-dose date and source below. Staff record the discrepancy; only the named PI, project scientist or designated study coordinator may approve the specific exception under the approved amendment. All other criteria remain mandatory.</p>'+
  choose('Staff decision: consider this R+ patient for inclusion?','tw-exception-staff-decision',[
@@ -886,6 +887,7 @@ async function loadEligibilityReview(){
  $('tw-exception-not-started').checked=false;$('tw-exception-amendment-attested').checked=false;
  $('tw-exception-status').textContent='No staff/PI exception decision recorded.';
  $('tw-quick-exception-panel').classList.add('hide');
+ hide('tw-quick-status');
  $('tw-eligibility-exception-panel').classList.toggle('hide',!editable);
  for(const id of ['tw-quick-first-dose','tw-quick-source','tw-quick-reason','tw-quick-amendment','tw-quick-regimen'])$(id).value='';
  $('tw-quick-not-started').checked=false;$('tw-quick-attest').checked=false;$('tw-quick-regimen-wrap').classList.add('hide');
@@ -1142,22 +1144,41 @@ $('tw-exception-staff-save').onclick=()=>{void task('tw-status',async()=>{
 });};
 $('tw-quick-not-started').onchange=()=>{if($('tw-quick-not-started').checked){$('tw-quick-first-dose').value='';$('tw-quick-regimen-wrap').classList.toggle('hide',!value('tw-quick-regimen'));}};
 $('tw-quick-first-dose').onchange=()=>{if(value('tw-quick-first-dose'))$('tw-quick-not-started').checked=false;$('tw-quick-regimen-wrap').classList.toggle('hide',!value('tw-quick-first-dose')&&!value('tw-quick-regimen'));};
-$('tw-quick-approve').onclick=()=>{void task('tw-status',async()=>{
+$('tw-quick-approve').onclick=()=>{void task('tw-quick-status',async()=>{
+ const button=$('tw-quick-approve');
+ if(button.disabled)return;
+ hide('tw-quick-status');
  const sid=n('tw-checklist-subject'),patient=selected;
  const subject=studySubjects.find(x=>x.id===sid&&x.patient_id===patient);
  if(!subject)throw Error('Select the correct participant first');
  const source=value('tw-quick-source'),reason=value('tw-quick-reason'),amendment=value('tw-quick-amendment');
- if(reason.trim().length<12)throw Error('Enter the actual exception reason');
- if(!$('tw-quick-attest').checked)throw Error('Confirm the approved amendment and current eligibility');
+ if(reason.length<12)throw Error('Enter the actual exception reason (at least 12 characters).');
+ if(!$('tw-quick-attest').checked)throw Error('Confirm the approved amendment and current eligibility.');
  if(!confirm('Approve this participant’s exception for today? This does not randomize the patient.'))return;
- await api('/api/trial/subjects/'+sid+'/quick-exception-approval',{method:'POST',body:JSON.stringify({
-  source_reference:source||null,reason,amendment_reference:amendment||null,amendment_approval_attested:true,
-  prophylaxis_first_dose_on:value('tw-quick-first-dose')||null,prophylaxis_not_started:$('tw-quick-not-started').checked,prior_regimen:value('tw-quick-regimen')||null})});
- if(selected!==patient||n('tw-checklist-subject')!==sid)return;
- await loadSubjects();await loadEligibilityReview();
- if(selected!==patient||n('tw-checklist-subject')!==sid)return;
- if(subject.status==='enrolled')await refreshInlineRandomization();
- if(selected!==patient||n('tw-checklist-subject')!==sid)return;
+ const isCurrent=()=>selected===patient&&n('tw-checklist-subject')===sid;
+ button.disabled=true;
+ try{
+  await api('/api/trial/subjects/'+sid+'/quick-exception-approval',{method:'POST',body:JSON.stringify({
+   source_reference:source||null,reason,amendment_reference:amendment||null,amendment_approval_attested:true,
+   prophylaxis_first_dose_on:value('tw-quick-first-dose')||null,
+   prophylaxis_not_started:$('tw-quick-not-started').checked,
+   prior_regimen:value('tw-quick-regimen')||null})});
+ }catch(e){
+  if(isCurrent())error('tw-quick-status',e);
+  return;
+ }finally{button.disabled=false;}
+ if(!isCurrent())return;
+ try{
+  await loadSubjects();
+  if(!isCurrent())return;
+  await loadEligibilityReview();
+  if(!isCurrent())return;
+  if(subject.status==='enrolled')await refreshInlineRandomization();
+ }catch(e){
+  if(isCurrent())show('tw-status','Exception saved. Refresh the participant to verify status. '+e.message,true);
+  return;
+ }
+ if(!isCurrent())return;
  window.dispatchEvent(new Event('cmv:workflow-updated'));
  notify('tw-status','Exception approved for today. '+(subject.status==='enrolled'?'Continue to randomization.':'Continue to enrollment.'));
  openStudyStage(subject.status==='enrolled'?4:3);
