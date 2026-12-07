@@ -2163,6 +2163,15 @@ def test_enrolled_late_timing_quick_approval_preserves_historical_checklist(monk
         assert result['active_exception_criteria']==['vgcv_within_10_days']
         assert result['enrollment_exception_criteria']==[]
         assert result['eligibility']['baseline']['exception_review']['approval_actor_role']=='scientist'
+        # A truthful timely first dose must not block a separately approved late allocation.
+        timely=staff.post(base+'/quick-exception-approval',headers=h,json={
+            **approval,'prophylaxis_not_started':False,'prophylaxis_first_dose_on':'2026-10-02',
+            'prior_regimen':'Synthetic prophylaxis regimen'})
+        assert timely.status_code==200,timely.text
+        timing=staff.get(base+'/eligibility',headers=h).json()
+        assert timing['eligibility']['inclusion']==original['inclusion']
+        assert timing['eligibility']['baseline']['exception_review']['days_to_first_dose']==1
+        assert timing['active_exception_criteria']==['vgcv_within_10_days']
     with TestClient(app) as pi:
         h=auth(pi,'timingreviewpi','TimingReviewStrongPassword123!')
         ready=pi.get(randbase+'/preflight',headers=h)
