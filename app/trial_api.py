@@ -589,9 +589,27 @@ def eligibility_detail(subject_id:int,u:AuthContext=Depends(current),s:Session=D
     today=datetime.now(ZoneInfo("Asia/Kolkata")).date()
     active_scope=approved_exception_criteria(t,row,transplant,today)
     enrollment_scope=approved_exception_criteria(t,row,transplant,t.enrolled_on) if t.enrolled_on and row and not (row.baseline.get("exception_review") or {}).get("post_enrollment_timing_review") else set()
+    days=(today-transplant).days if transplant else None
+    quick=False
+    if row and transplant and days>=0 and not row.baseline.get("requires_source_reverification"):
+        failed={k for k,v in row.inclusion.items() if v is not True}
+        previous=row.baseline.get("exception_review") or {}
+        valid_check=(set(row.inclusion)==set(INCLUSION_ITEMS) and set(row.exclusion)==set(EXCLUSION_ITEMS)
+                     and all(type(v) is bool for v in row.inclusion.values())
+                     and all(v is False for v in row.exclusion.values())
+                     and row.reviewed_on<=today and t.recipient_cmv_igg=="positive"
+                     and t.donor_cmv_igg in {"positive","unknown"}
+                     and row.inclusion.get("written_consent") is True
+                     and t.consent_on and t.consent_on<=today and t.consent_version)
+        quick=bool(valid_check and (
+            (t.status=="screened" and failed and failed<={"donor_cmv_positive","vgcv_within_10_days"})
+            or (t.status=="enrolled" and days>10 and not failed and row.baseline.get("is_eligible") is True
+                and (not previous or previous.get("post_enrollment_timing_review") is True)))
+            and not s.scalar(select(RandomizationSlot.id).where(RandomizationSlot.subject_id==t.id).limit(1)))
     return {"eligibility":as_dict(row) if row else None,
             "active_exception_criteria":sorted(active_scope),
-            "enrollment_exception_criteria":sorted(enrollment_scope)}
+            "enrollment_exception_criteria":sorted(enrollment_scope),
+            "post_transplant_days":days,"quick_exception_available":quick}
 
 @router.put("/subjects/{subject_id}/eligibility")
 def eligibility_review(subject_id:int,data:EligibilityReviewIn,
