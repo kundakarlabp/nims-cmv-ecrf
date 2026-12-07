@@ -2,6 +2,8 @@
 (function(){
 'use strict';
 const root=document.getElementById('workspace'),menu=root.querySelector('.tabs');
+// The study UI is a separate closure; do not call its private helpers here.
+function recruitmentLabel(s){return String(s?.screening_disposition||s?.status||'Registered').replaceAll('_',' ');}
 const context=document.getElementById('tw-participant-context');
 const patientTabs=new Set(['registry','study','randomization','pcr','drug','crf','course','entry','dose']);
 const style=document.createElement('style');
