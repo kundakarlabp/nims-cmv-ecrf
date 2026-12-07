@@ -248,18 +248,24 @@ def _next_slot_for_subject(s:Session,subject,*,lock:bool=False):
         raise HTTPException(409,"Approved active enrollment required before randomization")
     if not subject.consent_on or subject.consent_on>subject.enrolled_on:
         raise HTTPException(422,"Signed consent must precede randomization")
-    if CLINICAL_MODE:
-        from .main import Patient
-        transplant=s.get(Patient,subject.patient_id).transplant_date
-        days=(local_today-transplant).days if transplant else None
-        if days is None or not 0<=days<=10:
-            raise HTTPException(422,"Randomization outside protocol day 0–10 after transplantation")
+    from .main import Patient
+    from .trial_api import approved_exception_criteria, INCLUSION_ITEMS, EXCLUSION_ITEMS
+    patient=s.get(Patient,subject.patient_id)
+    transplant=patient.transplant_date if patient else None
     eligibility=s.get(TrialEligibility,subject.id)
-    if (not eligibility or not eligibility.baseline.get("is_eligible")
-        or not all(eligibility.inclusion.values())
-        or any(eligibility.exclusion.values())
-        or eligibility.reviewed_on>local_today):
-        raise HTTPException(422,"Fresh signed, complete eligibility review required")
+    scope=approved_exception_criteria(subject,eligibility,transplant,local_today)
+    if CLINICAL_MODE:
+        days=(local_today-transplant).days if transplant else None
+        if days is None or days<0 or (days>10 and "vgcv_within_10_days" not in scope):
+            raise HTTPException(422,"Randomization outside protocol day 0–10; documented PI timing exception required")
+    if (not eligibility or eligibility.reviewed_on>local_today
+        or eligibility.baseline.get("requires_source_reverification")
+        or set(eligibility.inclusion)!=set(INCLUSION_ITEMS)
+        or set(eligibility.exclusion)!=set(EXCLUSION_ITEMS)
+        or (not scope and (not eligibility.baseline.get("is_eligible")
+            or not all(v is True for v in eligibility.inclusion.values())
+            or any(v is not False for v in eligibility.exclusion.values())))):
+        raise HTTPException(422,"Fresh signed, complete eligibility review or scoped PI exception required")
     if allocation_for(s,subject.id):
         raise HTTPException(409,"Participant already randomized; never rerandomize")
     statement=select(RandomizationPlan).where(RandomizationPlan.active.is_(True)).limit(1)

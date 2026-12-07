@@ -1959,3 +1959,36 @@ def test_pending_consent_is_distinct_from_clinical_ineligibility():
     assert screening_disposition(subject,review)=="eligible_pending_consent"
     inc["vgcv_within_10_days"]=False
     assert screening_disposition(subject,review)=="ineligible"
+
+
+def test_pi_exception_scope_preserves_original_checklist_and_other_gates():
+    from types import SimpleNamespace
+    from app.trial_api import INCLUSION_ITEMS,EXCLUSION_ITEMS,scoped_exception_criteria,approved_exception_criteria
+    from datetime import date
+    transplant=date(2026,10,1); approved=date(2026,10,15)
+    subject=SimpleNamespace(donor_cmv_igg="unknown",recipient_cmv_igg="positive",consent_on=date(2026,10,2),consent_version="TEST")
+    incl={k:True for k in INCLUSION_ITEMS};incl.update(donor_cmv_positive=False,vgcv_within_10_days=False)
+    exc={k:False for k in EXCLUSION_ITEMS}
+    exception=dict(staff_recommend_inclusion=True,recorded_donor_cmv_igg="unknown",recorded_recipient_cmv_igg="positive",transplant_on=transplant.isoformat(),prophylaxis_first_dose_on="2026-10-15",status="pi_approved_scoped_exception",pi_decision="approve_scoped_exception",pi_actor_id="TEST-PI",pi_reference="TEST-NIEC",amendment_approval_attested=True,approved_criteria=["donor_cmv_positive","vgcv_within_10_days"],pi_approved_on=approved.isoformat(),valid_through="2026-10-16")
+    review=SimpleNamespace(inclusion=incl,exclusion=exc,reviewed_on=approved,baseline=dict(is_eligible=False,exception_review=exception))
+    expected={"donor_cmv_positive","vgcv_within_10_days"}
+    assert scoped_exception_criteria(subject,review,transplant,approved)==expected
+    assert approved_exception_criteria(subject,review,transplant,approved)==expected
+    assert review.baseline["is_eligible"] is False and incl["donor_cmv_positive"] is False
+    assert not approved_exception_criteria(subject,review,transplant,date(2026,10,17))
+    assert not approved_exception_criteria(subject,review,transplant,date(2026,10,14))
+    exc["ongoing_dialysis"]=True
+    assert not approved_exception_criteria(subject,review,transplant,approved)
+    exc["ongoing_dialysis"]=False
+    incl["written_consent"]=False
+    assert not approved_exception_criteria(subject,review,transplant,approved)
+    incl["written_consent"]=True
+    subject.donor_cmv_igg="negative"
+    assert not approved_exception_criteria(subject,review,transplant,approved)
+    subject.donor_cmv_igg="unknown"
+    exception["prophylaxis_first_dose_on"]=None
+    assert not approved_exception_criteria(subject,review,transplant,approved)
+    exception["prophylaxis_not_started"]=True
+    assert approved_exception_criteria(subject,review,transplant,approved)==expected
+    review.baseline["requires_source_reverification"]=True
+    assert not approved_exception_criteria(subject,review,transplant,approved)

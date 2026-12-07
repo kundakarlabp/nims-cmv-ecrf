@@ -94,6 +94,67 @@ def month_date(start, m):
     month=(start.month-1+m)%12+1
     return date(year,month,min(start.day,monthrange(year,month)[1]))
 
+def scoped_exception_criteria(subject, review, transplant_on, on):
+    """Only unknown donor CMV IgG and documented late prophylaxis can qualify."""
+    if not review or not transplant_on:return set()
+    baseline=review.baseline or {}
+    exception=baseline.get("exception_review") or {}
+    if not exception.get("staff_recommend_inclusion"):return set()
+    incl,excl=review.inclusion,review.exclusion
+    if (baseline.get("requires_source_reverification")
+        or set(incl)!=set(INCLUSION_ITEMS) or set(excl)!=set(EXCLUSION_ITEMS)
+        or any(v is not False for v in excl.values())
+        or any(type(v) is not bool for v in incl.values())
+        or subject.recipient_cmv_igg!="positive"
+        or subject.donor_cmv_igg not in {"unknown","positive"}
+        or incl["donor_cmv_positive"]!=(subject.donor_cmv_igg=="positive")
+        or not incl["recipient_cmv_positive"] or not incl["written_consent"]
+        or not subject.consent_on or not subject.consent_version
+        or subject.consent_on>on or review.reviewed_on>on):
+        return set()
+    failed={key for key,value in incl.items() if value is False}
+    if not failed or not failed<={"donor_cmv_positive","vgcv_within_10_days"}:
+        return set()
+    if (exception.get("recorded_donor_cmv_igg")!=subject.donor_cmv_igg
+        or exception.get("recorded_recipient_cmv_igg")!=subject.recipient_cmv_igg
+        or exception.get("transplant_on")!=transplant_on.isoformat()):
+        return set()
+    if "vgcv_within_10_days" in failed:
+        first=exception.get("prophylaxis_first_dose_on")
+        if first:
+            try:first=date.fromisoformat(first)
+            except (TypeError,ValueError):return set()
+            if (first-transplant_on).days<=10 or first>on:return set()
+        elif exception.get("prophylaxis_not_started") is not True or (on-transplant_on).days<=10:
+            return set()
+    return failed
+
+
+def approved_exception_criteria(subject,review,transplant_on,on):
+    scope=scoped_exception_criteria(subject,review,transplant_on,on)
+    if not scope:return set()
+    exception=review.baseline.get("exception_review") or {}
+    if (exception.get("status")!="pi_approved_scoped_exception"
+        or exception.get("pi_decision")!="approve_scoped_exception"
+        or not exception.get("pi_actor_id") or not exception.get("pi_reference")
+        or exception.get("amendment_approval_attested") is not True
+        or set(exception.get("approved_criteria") or [])!=scope):
+        return set()
+    try:
+        approved=date.fromisoformat(exception["pi_approved_on"])
+        through=date.fromisoformat(exception["valid_through"])
+    except (KeyError,TypeError,ValueError):return set()
+    return scope if approved<=on<=through else set()
+
+
+def recorded_approved_exception(subject,review):
+    if not review:return set()
+    try:transplant=date.fromisoformat((review.baseline.get("exception_review") or {})["transplant_on"])
+    except (KeyError,TypeError,ValueError):return set()
+    from zoneinfo import ZoneInfo
+    return approved_exception_criteria(subject,review,transplant,datetime.now(ZoneInfo("Asia/Kolkata")).date())
+
+
 def screening_disposition(subject, review=None):
     """Recruitment decision distinct from lifecycle status and Study ID."""
     if subject.status != "screened":
@@ -103,6 +164,8 @@ def screening_disposition(subject, review=None):
         return "pending_review"
     if baseline.get("is_eligible") is True:
         return "eligible_pending_enrollment"
+    if recorded_approved_exception(subject,review):
+        return "eligible_with_pi_exception"
     if baseline.get("is_eligible") is False:
         if review and pending_consent_only(review.inclusion,review.exclusion):
             return "eligible_pending_consent"
@@ -565,7 +628,10 @@ def eligibility_review(subject_id:int,data:EligibilityReviewIn,
     # A repeat eligibility review does not silently delete a recorded request.
     # No exception recommendation can convert a v5.0 failure into eligibility.
     if prior and prior.baseline.get("exception_review"):
-        baseline["exception_review"]=dict(prior.baseline["exception_review"])
+        exception=dict(prior.baseline["exception_review"])
+        if exception.get("status")=="pi_approved_scoped_exception":
+            exception.update(status="source_changed_re_review_required",pi_decision=None,approved_criteria=[])
+        baseline["exception_review"]=exception
     if prior:
         old=as_dict(prior)
         prior.inclusion=incl;prior.exclusion=excl;prior.baseline=baseline
@@ -591,6 +657,7 @@ class EligibilityExceptionRequestIn(BaseModel):
     """Collect a staff decision and source dates without changing approved v5.0 eligibility."""
     recommend_inclusion:bool
     prophylaxis_first_dose_on:date|None=None
+    prophylaxis_not_started:bool=False
     source_reference:str=Field(min_length=3,max_length=120)
     reason:str=Field(min_length=12,max_length=1000)
     prior_regimen:str|None=Field(default=None,max_length=250)
@@ -612,6 +679,8 @@ def record_eligibility_exception_request(subject_id:int,data:EligibilityExceptio
     if not p.transplant_date:raise HTTPException(422,"Verified transplant date is required")
     if data.recommend_inclusion and t.recipient_cmv_igg!="positive":
         raise HTTPException(422,"This proposal only considers recipient CMV IgG positive cases")
+    if data.prophylaxis_not_started and data.prophylaxis_first_dose_on:
+        raise HTTPException(422,"Choose first dose date or not yet started, not both")
     if data.prophylaxis_first_dose_on:
         if data.prophylaxis_first_dose_on<p.transplant_date:
             raise HTTPException(422,"Prophylaxis first dose cannot precede transplantation")
@@ -630,6 +699,7 @@ def record_eligibility_exception_request(subject_id:int,data:EligibilityExceptio
         "transplant_on":p.transplant_date.isoformat(),
         "prophylaxis_first_dose_on":(
             data.prophylaxis_first_dose_on.isoformat() if data.prophylaxis_first_dose_on else None),
+        "prophylaxis_not_started":data.prophylaxis_not_started,
         "days_to_first_dose":(
             (data.prophylaxis_first_dose_on-p.transplant_date).days
             if data.prophylaxis_first_dose_on else None),
@@ -651,16 +721,20 @@ def record_eligibility_exception_request(subject_id:int,data:EligibilityExceptio
 
 class EligibilityExceptionPIReviewIn(BaseModel):
     support_inclusion:bool
+    amendment_approval_attested:bool=False
+    valid_through:date|None=None
     supporting_reference:str=Field(min_length=3,max_length=120)
     review_reason:str=Field(min_length=12,max_length=1000)
 
 @router.post("/subjects/{subject_id}/eligibility-exception-pi-review")
 def review_eligibility_exception_pi(subject_id:int,data:EligibilityExceptionPIReviewIn,
     u:AuthContext=Depends(current),s:Session=Depends(db)):
-    role(u,{"pi"})
+    actor=s.get(User,u.user_id)
+    if not actor or not (actor.pi_authorized or (actor.role=="pi" and not u.workspace_full_access)):
+        raise HTTPException(403,"Only the named PI account can approve screening exceptions")
     t=s.scalar(select(TrialSubject).where(TrialSubject.id==subject_id).with_for_update())
     if not t:raise HTTPException(404,"Study subject not found")
-    eligible_patient(s,t.patient_id)
+    p=eligible_patient(s,t.patient_id)
     if t.status!="screened" or t.study_code or t.enrolled_on:
         raise HTTPException(409,"Cannot review screening exceptions after enrollment")
     check=s.get(TrialEligibility,t.id)
@@ -672,6 +746,15 @@ def review_eligibility_exception_pi(subject_id:int,data:EligibilityExceptionPIRe
         raise HTTPException(422,"Source data changed; renew the staff recommendation and PI review")
     if data.support_inclusion and not exception["staff_recommend_inclusion"]:
         raise HTTPException(422,"Request staff to update their decision and source before PI endorsement")
+    from zoneinfo import ZoneInfo
+    today=datetime.now(ZoneInfo("Asia/Kolkata")).date()
+    scope=set()
+    if data.support_inclusion and data.amendment_approval_attested:
+        scope=scoped_exception_criteria(t,check,p.transplant_date,today)
+        if not scope:
+            raise HTTPException(422,"Only unknown donor CMV IgG or documented delayed prophylaxis may be approved; all other criteria and signed consent must be met")
+        if not data.valid_through or data.valid_through<today:
+            raise HTTPException(422,"Record the latest permitted randomization date under the approved amendment")
     old=as_dict(check)
     exception.update({
         "pi_decision":"support_amendment_review" if data.support_inclusion else "decline",
@@ -682,15 +765,23 @@ def review_eligibility_exception_pi(subject_id:int,data:EligibilityExceptionPIRe
         "status":"requires_approved_protocol_amendment"
                   if data.support_inclusion else "pi_declined",
     })
+    if scope:
+        exception.update(status="pi_approved_scoped_exception",pi_decision="approve_scoped_exception",
+                         approved_criteria=sorted(scope),amendment_approval_attested=True,
+                         pi_approved_on=today.isoformat(),valid_through=data.valid_through.isoformat())
+    else:
+        exception.update(approved_criteria=[],amendment_approval_attested=False,valid_through=None)
     baseline=dict(check.baseline)
     baseline["exception_review"]=exception
     check.baseline=baseline;check.updated_at=now()
     audit(s,u,"eligibility_exception_pi_review","trial_eligibility",str(t.id),t.patient_id,
         old,as_dict(check),
-        "PI review recorded; version 5.0 eligibility and randomization gates remain unchanged")
+        "Named PI scoped exception approval; factual checklist retained" if scope else
+        "PI review recorded; no exception allocation authorization")
     s.commit()
     return {"subject_id":t.id,"pi_review_recorded":True,
-            "status":exception["status"],"protocol_eligible":bool(baseline.get("is_eligible"))}
+            "status":exception["status"],"protocol_eligible":bool(baseline.get("is_eligible")),
+            "approved_exception_criteria":sorted(scope)}
 
 @router.get("/action-worklist")
 def action_worklist(limit:int=Query(default=80,ge=1,le=200),
@@ -724,7 +815,7 @@ def action_worklist(limit:int=Query(default=80,ge=1,le=200),
         if subject.status=="screened":
             if check is None:
                 add(subject,patient,"Eligibility pending","Complete and source-verify all inclusion and exclusion criteria","study",1)
-            elif check.baseline.get("is_eligible") is True:
+            elif check.baseline.get("is_eligible") is True or recorded_approved_exception(subject,check):
                 detail=("More than 10 days after transplantation: verify the actual dates; "
                         "do not backdate enrollment" if
                         patient.transplant_date and (today-patient.transplant_date).days>10 else
@@ -814,7 +905,13 @@ def enroll(subject_id:int,data:EnrollmentIn,u:AuthContext=Depends(current),s:Ses
            if signed_check.inclusion.get(key) is not True]
     present=[label for key,label in EXCLUSION_ITEMS.items()
              if signed_check.exclusion.get(key) is not False]
-    if unmet or present or signed_check.baseline.get("is_eligible") is not True:
+    p=eligible_patient(s,t.patient_id)
+    from zoneinfo import ZoneInfo
+    today=datetime.now(ZoneInfo("Asia/Kolkata")).date()
+    exception_scope=approved_exception_criteria(t,signed_check,p.transplant_date,today)
+    if exception_scope and not approved_exception_criteria(t,signed_check,p.transplant_date,data.enrolled_on):
+        raise HTTPException(422,"Enrollment date must be within the recorded PI exception approval period")
+    if (unmet or present or signed_check.baseline.get("is_eligible") is not True) and not exception_scope:
         reasons=(["Inclusion not satisfied: "+", ".join(unmet)] if unmet else [])+(
             ["Exclusion present: "+", ".join(present)] if present else [])
         raise HTTPException(422,"Saved eligibility assessment is INELIGIBLE. "+
@@ -825,7 +922,7 @@ def enroll(subject_id:int,data:EnrollmentIn,u:AuthContext=Depends(current),s:Ses
     if signed_check.reviewed_on>data.enrolled_on:
         raise HTTPException(422,"Enrollment date cannot precede the documented eligibility review date.")
     if not (t.consent_on and t.consent_version and
-            t.donor_cmv_igg=="positive" and t.recipient_cmv_igg=="positive" and
+            (t.donor_cmv_igg=="positive" or "donor_cmv_positive" in exception_scope) and t.recipient_cmv_igg=="positive" and
             t.donor_type in {"living","deceased"} and
             t.ratg_induction is not None and data.reviewed_eligibility_and_consent and
             data.approved_visit_anchor):
@@ -848,7 +945,8 @@ def enroll(subject_id:int,data:EnrollmentIn,u:AuthContext=Depends(current),s:Ses
     new_code=allocate_study_id(s)
     t.study_code=new_code;t.enrolled_on=data.enrolled_on;t.status="enrolled"
     t.pcr_anchor_on=data.pcr_anchor_on;t.pcr_anchor_basis=data.pcr_anchor_basis
-    t.protocol_reference=data.protocol_reference;t.confirmed_by=u.user_id
+    t.protocol_reference=("PI-approved scoped exception: "+signed_check.baseline["exception_review"]["pi_reference"])[:80] if exception_scope else data.protocol_reference
+    t.confirmed_by=u.user_id
     p.study_id=new_code
     for month in MONTHS:
         s.add(PCRRecord(subject_id=t.id,scheduled_month=month,attempt=1,
@@ -857,7 +955,8 @@ def enroll(subject_id:int,data:EnrollmentIn,u:AuthContext=Depends(current),s:Ses
     audit(s,u,"enroll","trial_subject",str(t.id),p.id,None,
           subject_view(t),"Enrollment approved; permanent Study ID and seven PCR codes generated; "
           f"actual transplant-to-enrollment interval {days} days; randomization remains separate"
-          + ("; late enrollment timing flagged, no allocation authorization" if days>10 else ""))
+          + ("; late enrollment timing flagged, no allocation authorization" if days>10 else "")
+          + ("; PI-approved criteria: "+", ".join(sorted(exception_scope)) if exception_scope else ""))
     try:
         s.commit()
     except IntegrityError:
@@ -880,7 +979,7 @@ def mark_ineligible(subject_id:int,data:ScreeningDecisionIn,u:AuthContext=Depend
     if t.status!="screened" or t.enrolled_on or t.study_code:
         raise HTTPException(409,"Only never-enrolled pending screening may be marked ineligible")
     check=s.get(TrialEligibility,t.id)
-    if check and (check.baseline.get("is_eligible") is True or pending_consent_only(check.inclusion,check.exclusion)) and not check.baseline.get("requires_source_reverification"):
+    if check and (check.baseline.get("is_eligible") is True or recorded_approved_exception(t,check) or pending_consent_only(check.inclusion,check.exclusion)) and not check.baseline.get("requires_source_reverification"):
         raise HTTPException(409,"Existing clinical eligibility assessment must be corrected by the investigator first")
     if s.scalar(select(RandomizationSlot.id).where(RandomizationSlot.subject_id==t.id).limit(1)):
         raise HTTPException(409,"Randomized records cannot be marked ineligible")

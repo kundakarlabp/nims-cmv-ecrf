@@ -93,23 +93,26 @@ panel('study','Enrollment',
  '<label>Eligibility reviewer notes (optional)<textarea id="tw-eligibility-notes" maxlength="1000" placeholder="Source clarifications or timing details; do not substitute for protocol answers"></textarea></label>'+
  '<p id="tw-eligibility-draft-status" class="hint" role="status" aria-live="polite">Unfinished answers autosave privately until eligibility is confirmed.</p>'+
  '<details class="study-card" id="tw-eligibility-exception-panel"><summary>Screening discrepancy · donor status / delayed prophylaxis</summary>'+
- '<p class="hint">Save the factual eligibility checklist first. Record the actual donor result, first-dose date and source below. Staff may document this without a separate PI assessment; revised allocation requires approved protocol criteria.</p>'+
+ '<p class="hint">Save the factual eligibility checklist first. Record the actual donor result, first-dose date and source below. Staff record the discrepancy; only the named PI may approve the specific exception under the approved amendment. All other criteria remain mandatory.</p>'+
  choose('Staff decision: consider this R+ patient for inclusion?','tw-exception-staff-decision',[
-  ['','Choose recommendation'],['yes','Retain candidate for amendment review'],
+  ['','Choose recommendation'],['yes','Request PI exception approval'],
   ['no','Do not recommend recruitment']])+
  field('First actual valganciclovir prophylaxis dose date (if documented)','tw-exception-first-dose','date')+
+ '<label><input id="tw-exception-not-started" type="checkbox" style="width:auto"> Prophylaxis not yet started</label>'+
  field('Source reference for CMV serology / actual prophylaxis','tw-exception-source')+
  '<label>Pre-randomisation antiviral regimen (if any)<input id="tw-exception-regimen" maxlength="250" placeholder="Document the actual regimen or leave blank if not recorded"></label>'+
  '<label>Reason / clinical evidence<textarea id="tw-exception-reason" maxlength="1000" placeholder="Explain donor status and/or delayed start; do not backdate"></textarea></label>'+
  btn('Save screening discrepancy','tw-exception-staff-save')+
  '<div id="tw-exception-status" class="status" role="status" aria-live="polite">No screening discrepancy recorded.</div>'+
- '<details><summary>Optional historical / PI amendment assessment</summary>'+
+ '<details id="tw-pi-exception-controls"><summary>PI exception approval</summary>'+
  choose('PI decision','tw-exception-pi-decision',[
-  ['','Choose decision'],['yes','Support proposed protocol amendment'],
+  ['','Choose decision'],['yes','Approve named exception under NIEC amendment'],
   ['no','Decline this recruitment exception']])+
  field('PI supporting source / amendment reference','tw-exception-pi-source')+
+ field('Latest permitted randomization date','tw-exception-valid-through','date')+
+ '<label><input id="tw-exception-amendment-attested" type="checkbox" style="width:auto"> I confirm NIEC approval covers this patient’s exception and timing; the source reference is recorded above.</label>'+
  '<label>PI rationale<textarea id="tw-exception-pi-reason" maxlength="1000"></textarea></label>'+
- btn('Record PI assessment (no allocation)','tw-exception-pi-save')+'</details></details>'+
+ btn('Save PI decision','tw-exception-pi-save')+'</details></details>'+
  btn('Save completed eligibility review','tw-checklist-save')+'</section>'+
  '<section class="study-card"><h3>3 · Enrollment verification</h3>'+
  choose('Screened subject','tw-screened',[])+field('Enrollment date','tw-enroll-date','date')+
@@ -287,6 +290,7 @@ function setRole(){
   ['tw-dispense-save',['pharmacy']],['tw-return-save',['pharmacy']],
   ['tw-invite-save',['pi','admin']]
  ])$(id).classList.toggle('hide',!roles.includes(r)&&!window.currentWorkspaceFullAccess);
+ $('tw-pi-exception-controls').classList.toggle('hide',!(window.currentPiAuthorized||(!window.currentWorkspaceFullAccess&&r==='pi')));
  if(window.currentWorkspaceFullAccess){
   $('btnstaff').classList.toggle('hide',!window.currentAdmin&&!window.currentPiAuthorized);
   const option=Array.from($('tw-role').options).find(o=>o.value==='randomization_custodian');
@@ -866,7 +870,8 @@ async function loadEligibilityReview(){
                    'tw-nephrology-unit','tw-eligibility-source','tw-eligibility-notes',
                    'tw-exception-staff-decision','tw-exception-first-dose','tw-exception-source',
                    'tw-exception-regimen','tw-exception-reason','tw-exception-pi-decision',
-                   'tw-exception-pi-source','tw-exception-pi-reason'])$(id).value='';
+                   'tw-exception-pi-source','tw-exception-pi-reason','tw-exception-valid-through'])$(id).value='';
+ $('tw-exception-not-started').checked=false;$('tw-exception-amendment-attested').checked=false;
  $('tw-exception-status').textContent='No staff/PI exception decision recorded.';
  $('tw-review-on').value=today();
  window.cmvSavedEligibility={sid,assessment:null};
@@ -891,10 +896,13 @@ async function loadEligibilityReview(){
  if(exception){
   $('tw-exception-staff-decision').value=exception.staff_recommend_inclusion?'yes':'no';
   $('tw-exception-first-dose').value=exception.prophylaxis_first_dose_on||'';
+  $('tw-exception-not-started').checked=exception.prophylaxis_not_started===true;
+  $('tw-exception-valid-through').value=exception.valid_through||'';
+  $('tw-exception-amendment-attested').checked=exception.amendment_approval_attested===true;
   $('tw-exception-source').value=exception.staff_source_reference||'';
   $('tw-exception-regimen').value=exception.pre_randomization_regimen||'';
   $('tw-exception-reason').value=exception.staff_reason||'';
-  $('tw-exception-pi-decision').value=exception.pi_decision==='support_amendment_review'?'yes':
+  $('tw-exception-pi-decision').value=['support_amendment_review','approve_scoped_exception'].includes(exception.pi_decision)?'yes':
      exception.pi_decision==='decline'?'no':'';
   $('tw-exception-pi-source').value=exception.pi_reference||'';
   $('tw-exception-pi-reason').value=exception.pi_reason||'';
@@ -902,7 +910,7 @@ async function loadEligibilityReview(){
     '. Donor CMV IgG: '+(exception.recorded_donor_cmv_igg||'unknown')+
     '; recipient CMV IgG: '+(exception.recorded_recipient_cmv_igg||'unknown')+
     '; actual first-dose day: '+(exception.days_to_first_dose==null?'not documented':exception.days_to_first_dose)+
-    '. Eligibility and randomisation still use the approved protocol.';
+    (exception.status==='pi_approved_scoped_exception'?'; PI approved until '+exception.valid_through:'; PI approval required for exceptions.');
  }
  if(editable)prefillObjectiveEligibility();updateEligibilityProgress();updateEnrollmentReadiness();
  if(editable)await restoreEligibilityDraft(request,sid);else eligibilityDraftStatus('Saved historical eligibility · read only');
@@ -935,18 +943,19 @@ function updateEnrollmentReadiness(){
  const dateEntered=value('tw-enroll-date');
  const days=transplant&&dateEntered?
   Math.round((Date.parse(dateEntered+'T00:00:00Z')-Date.parse(transplant+'T00:00:00Z'))/86400000):null;
+ const approved=subject?.screening_disposition==='eligible_with_pi_exception'&&review?.baseline?.exception_review?.status==='pi_approved_scoped_exception';
  const blockers=[];
  if(window.cmvEligibilityDirty)
   blockers.push('Complete and save eligibility (working draft is not a final review).');
  if(!review)blockers.push('Signed protocol eligibility checklist has not been saved.');
  else if(review.baseline?.requires_source_reverification)
    blockers.push('CMV serostatus changed after eligibility review. Revalidate and save the signed checklist.');
- else if(review.baseline?.is_eligible!==true){
+ else if(review.baseline?.is_eligible!==true&&!approved){
    const reasons=reviewedEligibilityReasons(review);
    const pendingConsent=review.inclusion?.written_consent===false&&reasons.length===1;
-   blockers.push(pendingConsent?'Clinical screening criteria met. Record consent in Screening and finalize eligibility.':review.baseline?.exception_review?.staff_recommend_inclusion?'Screening discrepancy recorded; approved amendment required before allocation. '+reasons.join('; '):'Saved checklist marked INELIGIBLE. '+reasons.join('; '));
+   blockers.push(pendingConsent?'Clinical screening criteria met. Record consent in Screening and finalize eligibility.':review.baseline?.exception_review?.staff_recommend_inclusion?'Screening discrepancy recorded; named PI exception approval required before allocation. '+reasons.join('; '):'Saved checklist marked INELIGIBLE. '+reasons.join('; '));
  }
- if(subject?.donor_cmv_igg!=='positive')
+ if(subject?.donor_cmv_igg!=='positive'&&!(approved&&subject?.donor_cmv_igg==='unknown'))
    blockers.push('Recorded donor CMV IgG is '+(subject?.donor_cmv_igg||'unavailable')+
     '. Correct only from the verified laboratory source, then revalidate eligibility.');
  if(days!==null&&Number.isFinite(days)&&days<0)
@@ -974,7 +983,8 @@ function updateEnrollmentReadiness(){
   target.textContent=review?.baseline?.is_eligible===true?
    'Eligibility recorded as eligible. Review consent, transplant date and stratum before confirming enrollment.':
    'Review and save the checklist first. Source verification and trial timing are checked by the server.';
-  if(days!==null&&Number.isFinite(days)&&days>10)
+  if(approved)target.textContent='PI-approved exception. Review consent, actual dates and stratum before enrollment.';
+  else if(days!==null&&Number.isFinite(days)&&days>10)
    target.textContent='Timing note: enrollment is day '+days+' after transplant. Record actual dates; this does not authorize late randomization. The protocol prophylaxis criterion and allocation safeguards remain separate.';
   target.classList.remove('err');
   button.disabled=false;
@@ -1090,22 +1100,28 @@ $('tw-exception-staff-save').onclick=()=>{void task('tw-status',async()=>{
  await api('/api/trial/subjects/'+sid+'/eligibility-exception-request',{
   method:'POST',body:JSON.stringify({recommend_inclusion:decision==='yes',
    prophylaxis_first_dose_on:value('tw-exception-first-dose')||null,
+   prophylaxis_not_started:$('tw-exception-not-started').checked,
    source_reference:source,reason,
    prior_regimen:value('tw-exception-regimen')||null})});
- await loadEligibilityReview();
- notify('tw-status','Screening discrepancy saved. No separate PI assessment is required to retain this candidate; allocation requires approved eligibility.');
+ await loadSubjects();await loadEligibilityReview();
+ window.dispatchEvent(new Event('cmv:workflow-updated'));
+ notify('tw-status','Screening discrepancy saved. Named PI approval is required to enroll under an exception.');
 });};
 $('tw-exception-pi-save').onclick=()=>{void task('tw-status',async()=>{
  const sid=n('tw-checklist-subject'),decision=value('tw-exception-pi-decision');
  if(!sid||!['yes','no'].includes(decision))throw Error('Select a screened subject and a PI decision');
  const source=value('tw-exception-pi-source'),reason=value('tw-exception-pi-reason');
  if(source.length<3||reason.length<12)throw Error('Enter PI source reference and rationale');
- if(!confirm('Record the PI assessment? This does not change approved eligibility or randomize.'))return;
+ if(decision==='yes'&&(!$('tw-exception-amendment-attested').checked||!value('tw-exception-valid-through')))throw Error('Confirm approved amendment and latest permitted randomization date');
+ if(!confirm('Record the participant-specific PI decision? Allocation remains a separate step.'))return;
  await api('/api/trial/subjects/'+sid+'/eligibility-exception-pi-review',{
   method:'POST',body:JSON.stringify({support_inclusion:decision==='yes',
-   supporting_reference:source,review_reason:reason})});
- await loadEligibilityReview();
- notify('tw-status','PI assessment documented. Substantial eligibility changes require approved amendment before any exception-based randomization.');
+   supporting_reference:source,review_reason:reason,amendment_approval_attested:$('tw-exception-amendment-attested').checked,
+   valid_through:value('tw-exception-valid-through')||null})});
+ await loadSubjects();await loadEligibilityReview();
+ window.dispatchEvent(new Event('cmv:workflow-updated'));
+ notify('tw-status',decision==='yes'?'PI exception approved. Continue to enrollment.':'PI exception declined.');
+ if(decision==='yes')openStudyStage(3);
 });};
 $('tw-checklist-save').onclick=()=>{void task('tw-status',async()=>{
  if(!eligibilityItems)await loadEligibilitySchema();
