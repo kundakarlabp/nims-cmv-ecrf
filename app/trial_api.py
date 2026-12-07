@@ -738,8 +738,8 @@ class EligibilityExceptionPIReviewIn(BaseModel):
 def review_eligibility_exception_pi(subject_id:int,data:EligibilityExceptionPIReviewIn,
     u:AuthContext=Depends(current),s:Session=Depends(db)):
     actor=s.get(User,u.user_id)
-    if not actor or not actor.active or not (actor.pi_authorized or actor.role=="study_coordinator" or (actor.role=="pi" and not u.workspace_full_access)):
-        raise HTTPException(403,"Only the named PI or designated study coordinator can approve screening exceptions")
+    if not actor or not actor.active or not (actor.pi_authorized or actor.role in {"scientist","study_coordinator"} or (actor.role=="pi" and not u.workspace_full_access)):
+        raise HTTPException(403,"Only the named PI, project scientist or designated study coordinator can approve screening exceptions")
     t=s.scalar(select(TrialSubject).where(TrialSubject.id==subject_id).with_for_update())
     if not t:raise HTTPException(404,"Study subject not found")
     p=eligible_patient(s,t.patient_id)
@@ -767,7 +767,7 @@ def review_eligibility_exception_pi(subject_id:int,data:EligibilityExceptionPIRe
     exception.update({
         "pi_decision":"support_amendment_review" if data.support_inclusion else "decline",
         "pi_actor_id":u.user_id,
-        "approval_actor_role":"study_coordinator" if actor.role=="study_coordinator" and not actor.pi_authorized else "pi",
+        "approval_actor_role":actor.role if actor.role in {"scientist","study_coordinator"} and not actor.pi_authorized else "pi",
         "pi_reviewed_at":now().isoformat(),
         "pi_reference":data.supporting_reference,
         "pi_reason":data.review_reason,
@@ -785,8 +785,8 @@ def review_eligibility_exception_pi(subject_id:int,data:EligibilityExceptionPIRe
     check.baseline=baseline;check.updated_at=now()
     audit(s,u,"eligibility_exception_pi_review","trial_eligibility",str(t.id),t.patient_id,
         old,as_dict(check),
-        "Named PI/delegated coordinator scoped exception approval; factual checklist retained" if scope else
-        "PI review recorded; no exception allocation authorization")
+        "Named PI/project scientist/coordinator scoped exception approval; factual checklist retained" if scope else
+        "Exception review recorded; no exception allocation authorization")
     s.commit()
     return {"subject_id":t.id,"pi_review_recorded":True,
             "status":exception["status"],"protocol_eligible":bool(baseline.get("is_eligible")),
