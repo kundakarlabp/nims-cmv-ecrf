@@ -575,7 +575,15 @@ def eligibility_detail(subject_id:int,u:AuthContext=Depends(current),s:Session=D
     role(u,{"pi","consultant","scientist","monitor"})
     t=find_subject(s,subject_id)
     row=s.get(TrialEligibility,t.id)
-    return {"eligibility":as_dict(row) if row else None}
+    p=s.get(Patient,t.patient_id)
+    transplant=p.transplant_date if p else None
+    from zoneinfo import ZoneInfo
+    today=datetime.now(ZoneInfo("Asia/Kolkata")).date()
+    active_scope=approved_exception_criteria(t,row,transplant,today)
+    enrollment_scope=approved_exception_criteria(t,row,transplant,t.enrolled_on) if t.enrolled_on else set()
+    return {"eligibility":as_dict(row) if row else None,
+            "active_exception_criteria":sorted(active_scope),
+            "enrollment_exception_criteria":sorted(enrollment_scope)}
 
 @router.put("/subjects/{subject_id}/eligibility")
 def eligibility_review(subject_id:int,data:EligibilityReviewIn,
