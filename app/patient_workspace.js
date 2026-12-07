@@ -823,7 +823,9 @@ async function updateWorkflow(){
   const s=clinical.subject;
   const eligibility=s?await api('/api/trial/subjects/'+s.id+'/eligibility'):null;
   if(request!==workflowRequest||selected!==id||activeTab!=='study')return;
-  const piException=s?.screening_disposition==='eligible_with_pi_exception';
+  const activeException=Boolean(eligibility?.active_exception_criteria?.length);
+  const enrollmentException=Boolean(eligibility?.enrollment_exception_criteria?.length);
+  const piException=activeException||enrollmentException;
   const eligible=eligibility?.eligibility?.baseline?.is_eligible===true||piException;
   const pendingConsent=s?.screening_disposition==='eligible_pending_consent';
   const amendmentPending=s?.screening_disposition==='ineligible_pending_amendment';
@@ -838,9 +840,9 @@ async function updateWorkflow(){
    {complete:!!s&&s.status!=='consent_declined',
     blocked:s?.status==='consent_declined',
     label:s?.status==='consent_declined'?'Consent declined':s?.consent_recorded?'Screened · consent recorded':s?'Screened · consent pending':'Not started'},
-   {complete:eligible,blocked:ineligible,label:eligible?(piException?'PI exception approved':'Confirmed'):pendingConsent?'Consent pending':amendmentPending?'Amendment pending':ineligible?'Ineligible':'Pending review'},
+   {complete:eligible,blocked:ineligible,label:eligible?(piException?(activeException?'Exception approved':'Exception approved at enrollment'):'Confirmed'):pendingConsent?'Consent pending':amendmentPending?'Amendment pending':ineligible?'Ineligible':'Pending review'},
    {complete:!!s?.enrolled_on,blocked:ineligible||s?.status==='consent_declined',label:s?.enrolled_on?'Enrolled':ineligible?'Not applicable':'Pending'},
-   {complete:randomized,blocked:ineligible||s?.status==='consent_declined',label:randomized?'Randomized':ineligible?'Not applicable':'Pending'}
+   {complete:randomized,blocked:ineligible||s?.status==='consent_declined'||(!randomized&&enrollmentException&&!activeException),label:randomized?'Randomized':enrollmentException&&!activeException?'Exception timing review required':ineligible?'Not applicable':'Pending'}
   ];
   for(let i=0;i<steps.length;i++){
    const stage=status[i];

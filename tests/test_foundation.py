@@ -1798,6 +1798,11 @@ def test_eligibility_exception_review_records_staff_and_pi_without_bypassing_v5(
         assert enrolled.status_code==200,enrolled.text
         assert enrolled.json()['pcr_orders']==7
         assert enrolled.json()['subject']['donor_cmv_igg']=='unknown'
+        post_enrollment=pi.get(f'/api/trial/subjects/{sid}/eligibility',headers=h)
+        assert post_enrollment.status_code==200,post_enrollment.text
+        assert post_enrollment.json()['eligibility']['baseline']['is_eligible'] is False
+        assert set(post_enrollment.json()['active_exception_criteria'])=={'donor_cmv_positive','vgcv_within_10_days'}
+        assert set(post_enrollment.json()['enrollment_exception_criteria'])=={'donor_cmv_positive','vgcv_within_10_days'}
     lock_test_sequence(monkeypatch)
     from app import randomization as rand
     # Only the synthetic sequence activation guard is substituted. Exercise the
