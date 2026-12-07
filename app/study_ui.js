@@ -1630,7 +1630,7 @@ loadDashboard=async function(){
   '<div class="tw-recruit-track" role="progressbar" aria-label="Recruitment progress" '+
   'aria-valuemin="0" aria-valuemax="344" aria-valuenow="'+Math.min(344,randomized)+'">'+
   '<div style="width:'+Math.min(100,100*randomized/344)+'%"></div></div>'+
-  '<p class="hint">Stratified allocation; screening and enrollment are distinct stages. '+(Number(trial?.recruitment_status?.ineligible_pending_amendment)||0)+' awaiting amendment reassessment (included in ineligible count).</p></section>':
+  '<p class="hint">Stratified allocation; screening and enrollment are distinct stages. '+(Number(trial?.recruitment_status?.ineligible_pending_amendment)||0)+' awaiting PI review (included in ineligible count); '+(Number(trial?.recruitment_status?.eligible_with_pi_exception)||0)+' PI-approved exceptions awaiting enrollment.</p></section>':
   '<p class="hint">Recruitment metrics are temporarily unavailable. <button type="button" id="tw-overview-retry">Retry</button></p>';
  const work=actions?.actions||[];
  const worklist='<section class="tw-compact-overview-card"><div class="tw-section-title">'+

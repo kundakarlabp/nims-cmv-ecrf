@@ -170,7 +170,7 @@ def screening_disposition(subject, review=None):
         if review and pending_consent_only(review.inclusion,review.exclusion):
             return "eligible_pending_consent"
         exception=baseline.get("exception_review") or {}
-        if exception.get("staff_recommend_inclusion") and exception.get("status") in {"pending_pi_review","requires_approved_protocol_amendment"}:
+        if exception.get("staff_recommend_inclusion") and exception.get("status") in {"pending_pi_review","requires_approved_protocol_amendment","pi_approved_scoped_exception","source_changed_re_review_required"}:
             return "ineligible_pending_amendment"
         return "ineligible"
     return "pending_review"
@@ -626,7 +626,7 @@ def eligibility_review(subject_id:int,data:EligibilityReviewIn,
         baseline["signed_source_reference"]=data.signed_source_reference
     prior=s.get(TrialEligibility,t.id)
     # A repeat eligibility review does not silently delete a recorded request.
-    # No exception recommendation can convert a v5.0 failure into eligibility.
+    # Keep original v5.0 answers separate; new reviews invalidate scoped approvals.
     if prior and prior.baseline.get("exception_review"):
         exception=dict(prior.baseline["exception_review"])
         if exception.get("status")=="pi_approved_scoped_exception":
@@ -938,7 +938,7 @@ def enroll(subject_id:int,data:EnrollmentIn,u:AuthContext=Depends(current),s:Ses
     # Enrollment documentation is distinct from eligibility for prophylaxis
     # and from authorization to release an allocation. Preserve actual dates.
     # A late administrative enrollment never overrides the randomization gate.
-    if data.enrolled_on>date.today() or data.pcr_anchor_on>date.today():
+    if data.enrolled_on>today or data.pcr_anchor_on>today:
         raise HTTPException(422,"Study milestone dates cannot be in the future")
     if p.study_id:
         raise HTTPException(409,"Registry already has a Study ID; reconcile before enrollment")

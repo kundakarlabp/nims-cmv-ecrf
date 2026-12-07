@@ -246,7 +246,7 @@ def _next_slot_for_subject(s:Session,subject,*,lock:bool=False):
     local_today=datetime.now(ZoneInfo("Asia/Kolkata")).date()
     if subject.status!="enrolled" or not subject.enrolled_on or subject.confirmed_by is None:
         raise HTTPException(409,"Approved active enrollment required before randomization")
-    if not subject.consent_on or subject.consent_on>subject.enrolled_on:
+    if not subject.consent_on or not subject.consent_version or subject.consent_on>subject.enrolled_on or subject.enrolled_on>local_today:
         raise HTTPException(422,"Signed consent must precede randomization")
     from .main import Patient
     from .trial_api import approved_exception_criteria, INCLUSION_ITEMS, EXCLUSION_ITEMS
@@ -309,6 +309,9 @@ def assign(subject_id:int,data:RandomizeInput,u:AuthContext=Depends(current),
     from .trial_api import active_subject
     subject=active_subject(s,subject_id)
     plan,key,row=_next_slot_for_subject(s,subject,lock=True)
+    eligibility=s.get(TrialEligibility,subject.id)
+    exception=eligibility.baseline.get("exception_review") or {}
+    scoped=exception.get("status")=="pi_approved_scoped_exception" and not eligibility.baseline.get("is_eligible")
     # Verify the sealed assignment *before* consuming the irreversible slot.
     try:
         assigned_arm=cipher().decrypt(row.encrypted_arm.encode("ascii")).decode("ascii")
@@ -330,6 +333,7 @@ def assign(subject_id:int,data:RandomizeInput,u:AuthContext=Depends(current),
                     "sequence_sha256":plan.sequence_sha256,
                     "eligibility_confirmed":data.investigator_confirmation,
                     "stratification_verified":data.stratification_verified,
+                    **({"pi_exception_criteria":exception["approved_criteria"],"pi_exception_reference":exception["pi_reference"],"pi_exception_actor_id":exception["pi_actor_id"]} if scoped else {}),
                     **({"signed_source_reference":data.signed_randomization_source_ref}
                        if data.signed_randomization_source_ref else {})},
               "Next concealed sequential allocation released after eligibility")

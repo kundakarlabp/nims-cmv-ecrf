@@ -1685,7 +1685,7 @@ def test_serostatus_correction_requires_source_revalidation_and_audits_notes():
         assert refused.status_code==409
 
 
-def test_eligibility_exception_review_records_staff_and_pi_without_bypassing_v5():
+def test_eligibility_exception_review_records_staff_and_pi_without_bypassing_v5(monkeypatch):
     """R+ broadening and late first-dose requests stay out of randomization until approved."""
     from app.trial_api import INCLUSION_ITEMS, EXCLUSION_ITEMS
     with TestClient(app) as admin:
@@ -1771,6 +1771,49 @@ def test_eligibility_exception_review_records_staff_and_pi_without_bypassing_v5(
         latest=consultant.get(f'/api/trial/subjects/{sid}/eligibility').json()[
             'eligibility']['baseline']['exception_review']
         assert latest['pi_decision'] is None
+        assert consultant.post(endpoint,headers=h,json={
+            'recommend_inclusion':True,'source_reference':'TEST-NEW-SOURCE',
+            'reason':'Recorded late prophylaxis and unavailable donor test',
+            'prophylaxis_first_dose_on':'2026-10-15'}).status_code==200
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
+    today=datetime.now(ZoneInfo("Asia/Kolkata")).date().isoformat()
+    approval={'support_inclusion':True,'supporting_reference':'TEST-NIEC-DECISION',
+              'review_reason':'Synthetic scoped eligibility exception approval',
+              'amendment_approval_attested':True,'valid_through':today}
+    with TestClient(app) as consultant:
+        h=auth(consultant,'testeligibilityconsultant','EligibilityTestPassword123!')
+        assert consultant.post(pi_review_url,headers=h,json=approval).status_code==403
+    with TestClient(app) as pi:
+        h=auth(pi,'exceptionreviewpi','ExceptionReviewStrongPassword123!')
+        accepted=pi.post(pi_review_url,headers=h,json=approval)
+        assert accepted.status_code==200,accepted.text
+        assert accepted.json()['status']=='pi_approved_scoped_exception'
+        assert set(accepted.json()['approved_exception_criteria'])=={'donor_cmv_positive','vgcv_within_10_days'}
+        assert pi.get(f'/api/trial/subjects/{sid}').json()['screening_disposition']=='eligible_with_pi_exception'
+        assert pi.get(f'/api/trial/subjects/{sid}/eligibility').json()['eligibility']['baseline']['is_eligible'] is False
+        enrolled=pi.post(f'/api/trial/subjects/{sid}/enroll',headers=h,json={
+            'enrolled_on':today,'pcr_anchor_on':'2026-10-01','pcr_anchor_basis':'transplant_date',
+            'reviewed_eligibility_and_consent':True,'approved_visit_anchor':True})
+        assert enrolled.status_code==200,enrolled.text
+        assert enrolled.json()['pcr_orders']==7
+        assert enrolled.json()['subject']['donor_cmv_igg']=='unknown'
+    lock_test_sequence(monkeypatch)
+    from app import randomization as rand
+    # Only the synthetic sequence activation guard is substituted. Exercise the
+    # actual clinical timing branch and persisted scoped exception.
+    monkeypatch.setattr(rand,'CLINICAL_MODE',True)
+    monkeypatch.setattr(rand,'plan_enabled',lambda plan:True)
+    with TestClient(app) as pi:
+        h=auth(pi,'exceptionreviewpi','ExceptionReviewStrongPassword123!')
+        base=f'/api/trial/randomization/subjects/{sid}'
+        ready=pi.get(base+'/preflight')
+        assert ready.json()['ready'] is True,ready.text
+        allocated=pi.post(base+'/assign',headers=h,json={
+            'investigator_confirmation':True,'stratification_verified':True})
+        assert allocated.status_code==200,allocated.text
+        assert pi.post(base+'/assign',headers=h,json={
+            'investigator_confirmation':True,'stratification_verified':True}).status_code==409
 
 
 def test_signed_crf_evidence_and_verification_labels_are_not_digital_signoffs():
