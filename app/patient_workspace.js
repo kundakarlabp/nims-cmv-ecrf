@@ -825,6 +825,7 @@ async function updateWorkflow(){
   if(request!==workflowRequest||selected!==id||activeTab!=='study')return;
   const eligible=eligibility?.eligibility?.baseline?.is_eligible===true;
   const pendingConsent=s?.screening_disposition==='eligible_pending_consent';
+  const amendmentPending=s?.screening_disposition==='ineligible_pending_amendment';
   const roleName=document.getElementById('currentRole').textContent.trim();
   document.getElementById('tw-mark-ineligible').classList.toggle('hide',!s||s.status!=='screened'||eligible||pendingConsent||!['pi','consultant','scientist'].includes(roleName));
   document.getElementById('tw-reopen-screening').classList.toggle('hide',s?.status!=='ineligible'||!['pi','consultant'].includes(roleName));
@@ -836,7 +837,7 @@ async function updateWorkflow(){
    {complete:!!s&&s.status!=='consent_declined',
     blocked:s?.status==='consent_declined',
     label:s?.status==='consent_declined'?'Consent declined':s?.consent_recorded?'Screened · consent recorded':s?'Screened · consent pending':'Not started'},
-   {complete:eligible,blocked:ineligible,label:eligible?'Confirmed':pendingConsent?'Consent pending':ineligible?'Ineligible':'Pending review'},
+   {complete:eligible,blocked:ineligible,label:eligible?'Confirmed':pendingConsent?'Consent pending':amendmentPending?'Amendment pending':ineligible?'Ineligible':'Pending review'},
    {complete:!!s?.enrolled_on,blocked:ineligible||s?.status==='consent_declined',label:s?.enrolled_on?'Enrolled':ineligible?'Not applicable':'Pending'},
    {complete:randomized,blocked:ineligible||s?.status==='consent_declined',label:randomized?'Randomized':ineligible?'Not applicable':'Pending'}
   ];

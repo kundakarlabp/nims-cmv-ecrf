@@ -106,6 +106,9 @@ def screening_disposition(subject, review=None):
     if baseline.get("is_eligible") is False:
         if review and pending_consent_only(review.inclusion,review.exclusion):
             return "eligible_pending_consent"
+        exception=baseline.get("exception_review") or {}
+        if exception.get("staff_recommend_inclusion") and exception.get("status") in {"pending_pi_review","requires_approved_protocol_amendment"}:
+            return "ineligible_pending_amendment"
         return "ineligible"
     return "pending_review"
 
@@ -635,7 +638,7 @@ def record_eligibility_exception_request(subject_id:int,data:EligibilityExceptio
         "pi_actor_id":None,
         "pi_reviewed_at":None,
         "amendment_approval":None,
-        "status":"pending_pi_review" if data.recommend_inclusion else "staff_does_not_recommend",
+        "status":"requires_approved_protocol_amendment" if data.recommend_inclusion else "staff_does_not_recommend",
     }
     signed_check.baseline=baseline;signed_check.updated_at=now()
     audit(s,u,"eligibility_exception_request","trial_eligibility",str(t.id),t.patient_id,
@@ -729,6 +732,8 @@ def action_worklist(limit:int=Query(default=80,ge=1,le=200),
                 add(subject,patient,"Enrollment pending",detail,"study",1)
             elif pending_consent_only(check.inclusion,check.exclusion) and not check.baseline.get("requires_source_reverification"):
                 add(subject,patient,"Consent pending","Clinical screening criteria met; document consent and finalize eligibility before enrollment","study",1)
+            elif screening_disposition(subject,check)=="ineligible_pending_amendment":
+                add(subject,patient,"Amendment pending","Staff documented a screening discrepancy; retain actual source data. Allocation remains subject to the approved protocol.","study",2)
             else:
                 add(subject,patient,"Eligibility not met",
                     "Saved source review is ineligible; inspect failed protocol criteria before any enrollment",
