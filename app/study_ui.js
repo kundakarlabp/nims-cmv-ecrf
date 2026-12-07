@@ -1153,6 +1153,9 @@ $('tw-quick-approve').onclick=()=>{void task('tw-status',async()=>{
   prophylaxis_first_dose_on:value('tw-quick-first-dose')||null,prophylaxis_not_started:$('tw-quick-not-started').checked,prior_regimen:value('tw-quick-regimen')||null})});
  if(selected!==patient||n('tw-checklist-subject')!==sid)return;
  await loadSubjects();await loadEligibilityReview();
+ if(selected!==patient||n('tw-checklist-subject')!==sid)return;
+ if(subject.status==='enrolled')await refreshInlineRandomization();
+ if(selected!==patient||n('tw-checklist-subject')!==sid)return;
  window.dispatchEvent(new Event('cmv:workflow-updated'));
  notify('tw-status','Exception approved for today. '+(subject.status==='enrolled'?'Continue to randomization.':'Continue to enrollment.'));
  openStudyStage(subject.status==='enrolled'?4:3);
