@@ -95,7 +95,7 @@ def month_date(start, m):
     return date(year,month,min(start.day,monthrange(year,month)[1]))
 
 def scoped_exception_criteria(subject, review, transplant_on, on):
-    """Only unknown donor CMV IgG and documented late prophylaxis can qualify."""
+    """Only unknown donor CMV IgG and documented prophylaxis/allocation timing can qualify."""
     if not review or not transplant_on:return set()
     baseline=review.baseline or {}
     exception=baseline.get("exception_review") or {}
@@ -116,10 +116,11 @@ def scoped_exception_criteria(subject, review, transplant_on, on):
     # An already-enrolled participant may need a new prospective allocation
     # timing decision even when the historical eligibility checklist passed.
     # Never rewrite that checklist or retroactively authorize enrollment.
-    if (not failed and baseline.get("is_eligible") is True
+    prospective_timing = (not failed and baseline.get("is_eligible") is True
         and exception.get("post_enrollment_timing_review") is True
         and subject.status=="enrolled" and subject.enrolled_on
-        and subject.enrolled_on<=on and (on-transplant_on).days>10):
+        and subject.enrolled_on<=on and (on-transplant_on).days>10)
+    if prospective_timing:
         failed={"vgcv_within_10_days"}
     if not failed or not failed<={"donor_cmv_positive","vgcv_within_10_days"}:
         return set()
@@ -132,7 +133,9 @@ def scoped_exception_criteria(subject, review, transplant_on, on):
         if first:
             try:first=date.fromisoformat(first)
             except (TypeError,ValueError):return set()
-            if (first-transplant_on).days<=10 or first>on:return set()
+            # An already-enrolled participant may have started prophylaxis on time.
+            # The separate prospective allocation timing approval never changes that fact.
+            if first<transplant_on or first>on or (not prospective_timing and (first-transplant_on).days<=10):return set()
         elif exception.get("prophylaxis_not_started") is not True or (on-transplant_on).days<=10:
             return set()
     return failed
