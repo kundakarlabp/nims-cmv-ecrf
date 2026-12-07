@@ -2035,3 +2035,66 @@ def test_pi_exception_scope_preserves_original_checklist_and_other_gates():
     assert approved_exception_criteria(subject,review,transplant,approved)==expected
     review.baseline["requires_source_reverification"]=True
     assert not approved_exception_criteria(subject,review,transplant,approved)
+
+ 
+
+def test_named_coordinator_delegation_and_exception_approval():
+    from app.trial_api import INCLUSION_ITEMS, EXCLUSION_ITEMS
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
+    with TestClient(app) as admin:
+        h=auth(admin)
+        _,sid=setup_synthetic_trial(admin,h)
+        created=admin.post('/api/users',headers=h,json={
+            'username':'coordinatorpi','display_name':'Synthetic PI','role':'pi',
+            'password':'CoordinatorPIPassword123!'})
+        assert created.status_code==200,created.text
+        with SessionLocal() as s:
+            scientist=s.scalar(select(User).where(User.username=='syntheticscreener'))
+            scientist_id=scientist.id
+    delegation=f'/api/trial/staff/accounts/{scientist_id}/coordinator'
+    approval_url=f'/api/trial/subjects/{sid}/eligibility-exception-pi-review'
+    with TestClient(app) as consultant:
+        h=auth(consultant,'testeligibilityconsultant','EligibilityTestPassword123!')
+        assert consultant.post(delegation,headers=h,json={'designated':True,'reason':'Synthetic unauthorized attempt'}).status_code==403
+        correction=consultant.put(f'/api/trial/subjects/{sid}/screening-serostatus',headers=h,json={
+            'donor_cmv_igg':'unknown','source_reference':'TEST-LAB','correction_reason':'Synthetic unavailable donor result'})
+        assert correction.status_code==200,correction.text
+        incl={k:True for k in INCLUSION_ITEMS};incl['donor_cmv_positive']=False
+        review=consultant.put(f'/api/trial/subjects/{sid}/eligibility',headers=h,json={
+            'inclusion':incl,'exclusion':{k:False for k in EXCLUSION_ITEMS},
+            'age_years':50,'anc_per_ul':3000,'platelets_per_ul':180000,
+            'hemoglobin_g_dl':11,'crcl_cg_ml_min':68,
+            'baseline_cbc_on':'2026-10-02','reviewed_on':'2026-10-03'})
+        assert review.status_code==200,review.text
+        request=consultant.post(f'/api/trial/subjects/{sid}/eligibility-exception-request',headers=h,json={
+            'recommend_inclusion':True,'source_reference':'TEST-LAB',
+            'reason':'Synthetic unavailable donor serology'})
+        assert request.status_code==200,request.text
+    today=datetime.now(ZoneInfo("Asia/Kolkata")).date().isoformat()
+    decision={'support_inclusion':True,'supporting_reference':'TEST-NIEC',
+              'review_reason':'Synthetic scoped coordinator decision',
+              'amendment_approval_attested':True,'valid_through':today}
+    with TestClient(app) as staff:
+        h=auth(staff,'syntheticscreener','SyntheticScreenerPassword123!')
+        assert staff.post(approval_url,headers=h,json=decision).status_code==403
+    with TestClient(app) as pi:
+        h=auth(pi,'coordinatorpi','CoordinatorPIPassword123!')
+        grant=pi.post(delegation,headers=h,json={'designated':True,'reason':'Synthetic documented delegation'})
+        assert grant.status_code==200,grant.text
+        assert grant.json()['role']=='study_coordinator'
+    with TestClient(app) as staff:
+        h=auth(staff,'syntheticscreener','SyntheticScreenerPassword123!')
+        assert staff.post(delegation,headers=h,json={'designated':False,'reason':'Synthetic self management attempt'}).status_code==403
+        accepted=staff.post(approval_url,headers=h,json=decision)
+        assert accepted.status_code==200,accepted.text
+        assert accepted.json()['status']=='pi_approved_scoped_exception'
+        detail=staff.get(f'/api/trial/subjects/{sid}/eligibility').json()['eligibility']['baseline']['exception_review']
+        assert detail['pi_actor_id']==scientist_id
+        assert detail['approval_actor_role']=='study_coordinator'
+    with TestClient(app) as pi:
+        h=auth(pi,'coordinatorpi','CoordinatorPIPassword123!')
+        assert pi.post(delegation,headers=h,json={'designated':False,'reason':'Synthetic delegation removed'}).status_code==200
+    with TestClient(app) as staff:
+        h=auth(staff,'syntheticscreener','SyntheticScreenerPassword123!')
+        assert staff.post(approval_url,headers=h,json=decision).status_code==403

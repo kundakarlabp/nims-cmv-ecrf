@@ -93,9 +93,9 @@ panel('study','Enrollment',
  '<label>Eligibility reviewer notes (optional)<textarea id="tw-eligibility-notes" maxlength="1000" placeholder="Source clarifications or timing details; do not substitute for protocol answers"></textarea></label>'+
  '<p id="tw-eligibility-draft-status" class="hint" role="status" aria-live="polite">Unfinished answers autosave privately until eligibility is confirmed.</p>'+
  '<details class="study-card" id="tw-eligibility-exception-panel"><summary>Screening discrepancy · donor status / delayed prophylaxis</summary>'+
- '<p class="hint">Save the factual eligibility checklist first. Record the actual donor result, first-dose date and source below. Staff record the discrepancy; only the named PI may approve the specific exception under the approved amendment. All other criteria remain mandatory.</p>'+
+ '<p class="hint">Save the factual eligibility checklist first. Record the actual donor result, first-dose date and source below. Staff record the discrepancy; only the named PI or designated study coordinator may approve the specific exception under the approved amendment. All other criteria remain mandatory.</p>'+
  choose('Staff decision: consider this R+ patient for inclusion?','tw-exception-staff-decision',[
-  ['','Choose recommendation'],['yes','Request PI exception approval'],
+  ['','Choose recommendation'],['yes','Request PI / coordinator exception approval'],
   ['no','Do not recommend recruitment']])+
  field('First actual valganciclovir prophylaxis dose date (if documented)','tw-exception-first-dose','date')+
  '<label><input id="tw-exception-not-started" type="checkbox" style="width:auto"> Prophylaxis not yet started</label>'+
@@ -104,15 +104,15 @@ panel('study','Enrollment',
  '<label>Reason / clinical evidence<textarea id="tw-exception-reason" maxlength="1000" placeholder="Explain donor status and/or delayed start; do not backdate"></textarea></label>'+
  btn('Save screening discrepancy','tw-exception-staff-save')+
  '<div id="tw-exception-status" class="status" role="status" aria-live="polite">No screening discrepancy recorded.</div>'+
- '<details id="tw-pi-exception-controls"><summary>PI exception approval</summary>'+
+ '<details id="tw-pi-exception-controls"><summary>PI / study coordinator exception approval</summary>'+
  choose('PI decision','tw-exception-pi-decision',[
   ['','Choose decision'],['yes','Approve named exception under NIEC amendment'],
   ['no','Decline this recruitment exception']])+
- field('PI supporting source / amendment reference','tw-exception-pi-source')+
+ field('Approver supporting source / amendment reference','tw-exception-pi-source')+
  field('Latest permitted randomization date','tw-exception-valid-through','date')+
  '<label><input id="tw-exception-amendment-attested" type="checkbox" style="width:auto"> I confirm NIEC approval covers this patient’s exception and timing; the source reference is recorded above.</label>'+
- '<label>PI rationale<textarea id="tw-exception-pi-reason" maxlength="1000"></textarea></label>'+
- btn('Save PI decision','tw-exception-pi-save')+'</details></details>'+
+ '<label>Approval rationale<textarea id="tw-exception-pi-reason" maxlength="1000"></textarea></label>'+
+ btn('Save approval decision','tw-exception-pi-save')+'</details></details>'+
  btn('Save completed eligibility review','tw-checklist-save')+'</section>'+
  '<section class="study-card"><h3>3 · Enrollment verification</h3>'+
  choose('Screened subject','tw-screened',[])+field('Enrollment date','tw-enroll-date','date')+
@@ -282,7 +282,7 @@ function setRole(){
    }
  }
  for(const [id,roles] of [
-  ['tw-screen-save',['pi','consultant','scientist']],['tw-screening-correct-save',['pi','consultant']],['tw-checklist-save',['pi','consultant']],['tw-exception-staff-save',['pi','consultant','scientist']],['tw-exception-pi-save',['pi']],['tw-enroll-save',['pi']],
+  ['tw-screen-save',['pi','consultant','scientist']],['tw-screening-correct-save',['pi','consultant']],['tw-checklist-save',['pi','consultant']],['tw-exception-staff-save',['pi','consultant','scientist']],['tw-exception-pi-save',['pi','scientist']],['tw-enroll-save',['pi']],
   ['tw-collect-save',['pi','consultant','scientist','nurse','technician','microbiology']],
   ['tw-result-save',['microbiology','technician']],
   ['tw-verify-save',['pi','consultant','scientist','monitor']],
@@ -290,7 +290,7 @@ function setRole(){
   ['tw-dispense-save',['pharmacy']],['tw-return-save',['pharmacy']],
   ['tw-invite-save',['pi','admin']]
  ])$(id).classList.toggle('hide',!roles.includes(r)&&!window.currentWorkspaceFullAccess);
- $('tw-pi-exception-controls').classList.toggle('hide',!(window.currentPiAuthorized||(!window.currentWorkspaceFullAccess&&r==='pi')));
+ $('tw-pi-exception-controls').classList.toggle('hide',!(window.currentNamedPi||window.currentStudyCoordinator));
  if(window.currentWorkspaceFullAccess){
   $('btnstaff').classList.toggle('hide',!window.currentAdmin&&!window.currentPiAuthorized);
   const option=Array.from($('tw-role').options).find(o=>o.value==='randomization_custodian');
@@ -1175,12 +1175,13 @@ async function loadAccounts(){
    '</tr></thead><tbody>'+
    accounts.map(x=>{
     const state=x.status||(x.active?'active':'awaiting_activation');
-    const actions= x.active ?
+    let actions= x.active ?
       '<button data-staff-id="'+txt(x.id)+'" data-staff-action="renew" class="secondary">Renew 90 days</button> '+
       '<button data-staff-id="'+txt(x.id)+'" data-staff-action="revoke">Revoke</button>' :
       state==='revoked' ?
       '<button data-staff-id="'+txt(x.id)+'" data-staff-action="reissue" data-restoring="true" class="secondary">Reinstate + new activation</button>' :
       '<button data-staff-id="'+txt(x.id)+'" data-staff-action="reissue" data-restoring="false" class="secondary">Reissue activation</button>';
+    if(window.currentNamedPi&&x.active&&['scientist','study_coordinator'].includes(x.role))actions+=' <button class="secondary" data-staff-id="'+txt(x.id)+'" data-staff-action="coordinator" data-designated="'+(x.role==='scientist')+'">'+(x.role==='scientist'?'Designate coordinator':'Remove coordinator')+'</button>';
     return '<tr><td><strong>'+txt(x.username)+'</strong><div class="hint">'+txt(x.display_name)+'</div></td>'+
     '<td>'+txt(x.role)+'</td>'+
     '<td>'+txt(x.active&&x.access_expires_at?x.access_expires_at.slice(0,10):'—')+'</td>'+
@@ -1192,7 +1193,8 @@ $('tw-accounts').addEventListener('click',e=>{
  const button=e.target.closest('button[data-staff-action]');if(!button)return;
  const action=button.dataset.staffAction,id=button.dataset.staffId;
  const reinstating=button.dataset.restoring==='true';
- const promptText=action==='reissue'?(reinstating?
+ const designated=button.dataset.designated==='true';
+ const promptText=action==='coordinator'?(designated?'Designate this named staff member as study coordinator with scoped exception approval rights?':'Remove coordinator exception approval rights?'):action==='reissue'?(reinstating?
    'This account was previously revoked. Explicitly approve reinstatement with a new one-time activation code?':
    'Issue a fresh private activation code; old codes will become invalid?'):
   action==='revoke'?'Immediately revoke this account and end all sessions?':
@@ -1202,7 +1204,7 @@ $('tw-accounts').addEventListener('click',e=>{
   const explanation=prompt('Enter an audit reason (at least 8 characters):');
   if(explanation===null)return;
   if(explanation.trim().length<8)throw Error('Audit reason must have at least 8 characters.');
-  const data=action==='reissue'?
+  const data=action==='coordinator'?{reason:explanation.trim(),designated}:action==='reissue'?
    {reason:explanation.trim(),restore_revoked:reinstating}:
    {reason:explanation.trim()};
   const result=await api('/api/trial/staff/accounts/'+encodeURIComponent(id)+'/'+action,
@@ -1216,7 +1218,7 @@ $('tw-accounts').addEventListener('click',e=>{
    notify('tw-staff-status','Fresh activation generated for '+result.username+
       '. Give the private code to that person and ask them to choose their own password on the login page.');
   }else{
-   notify('tw-staff-status',result.username+' — '+(action==='renew'?
+   notify('tw-staff-status',result.username+' — '+(action==='coordinator'?(designated?'Coordinator designated':'Coordinator designation removed'):action==='renew'?
      '90-day access renewed':'Access revoked'));
   }
   await loadAccounts();
