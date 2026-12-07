@@ -276,7 +276,7 @@ def authorize_account(request:Request,s:Session,user:User,mfa_verified:bool) -> 
           '/api/trial/staff/mfa-confirm'}
     ):
         raise HTTPException(403,'Allocation custodian has no patient/eligibility or treatment record access')
-    return AuthContext(user_id=user.id,role='pi' if shared else user.role,
+    return AuthContext(user_id=user.id,role='pi' if shared else ('scientist' if user.role=='study_coordinator' else user.role),
                        name=user.display_name,csrf_hash='',
                        pi_authorized=user.pi_authorized,workspace_full_access=shared)
 

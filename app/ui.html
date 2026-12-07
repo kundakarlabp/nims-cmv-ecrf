@@ -234,11 +234,13 @@ async function login(){
 async function finishLogin(r){
   csrf=r.csrf_token;
   window.currentPiAuthorized=!!r.pi_authorized;
+  window.currentStudyCoordinator=r.role==='study_coordinator';
+  window.currentNamedPi=!!r.pi_authorized||(!r.workspace_full_access&&r.role==='pi');
   window.currentWorkspaceFullAccess=!!r.workspace_full_access;window.passwordOnlyLogin=!!r.password_only;
   $('loginPass').value='';$('loginOtp').value='';
   if(r.mfa_setup_required){await showMfaEnrollment();return;}
   $('who').textContent=r.display_name+' · '+r.role;
-  $('currentRole').textContent=r.workspace_full_access||r.pi_authorized?'pi':r.role;
+  $('currentRole').textContent=r.workspace_full_access||r.pi_authorized?'pi':(window.currentStudyCoordinator?'scientist':r.role);
   window.currentAdmin=r.role==='admin';
   hide('loginPanel');
   $('workspace').classList.remove('hide');

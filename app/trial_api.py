@@ -730,8 +730,8 @@ class EligibilityExceptionPIReviewIn(BaseModel):
 def review_eligibility_exception_pi(subject_id:int,data:EligibilityExceptionPIReviewIn,
     u:AuthContext=Depends(current),s:Session=Depends(db)):
     actor=s.get(User,u.user_id)
-    if not actor or not (actor.pi_authorized or (actor.role=="pi" and not u.workspace_full_access)):
-        raise HTTPException(403,"Only the named PI account can approve screening exceptions")
+    if not actor or not actor.active or not (actor.pi_authorized or actor.role=="study_coordinator" or (actor.role=="pi" and not u.workspace_full_access)):
+        raise HTTPException(403,"Only the named PI or designated study coordinator can approve screening exceptions")
     t=s.scalar(select(TrialSubject).where(TrialSubject.id==subject_id).with_for_update())
     if not t:raise HTTPException(404,"Study subject not found")
     p=eligible_patient(s,t.patient_id)
@@ -759,6 +759,7 @@ def review_eligibility_exception_pi(subject_id:int,data:EligibilityExceptionPIRe
     exception.update({
         "pi_decision":"support_amendment_review" if data.support_inclusion else "decline",
         "pi_actor_id":u.user_id,
+        "approval_actor_role":"study_coordinator" if actor.role=="study_coordinator" and not actor.pi_authorized else "pi",
         "pi_reviewed_at":now().isoformat(),
         "pi_reference":data.supporting_reference,
         "pi_reason":data.review_reason,
@@ -776,7 +777,7 @@ def review_eligibility_exception_pi(subject_id:int,data:EligibilityExceptionPIRe
     check.baseline=baseline;check.updated_at=now()
     audit(s,u,"eligibility_exception_pi_review","trial_eligibility",str(t.id),t.patient_id,
         old,as_dict(check),
-        "Named PI scoped exception approval; factual checklist retained" if scope else
+        "Named PI/delegated coordinator scoped exception approval; factual checklist retained" if scope else
         "PI review recorded; no exception allocation authorization")
     s.commit()
     return {"subject_id":t.id,"pi_review_recorded":True,
@@ -1579,6 +1580,37 @@ def staff_accounts(u:AuthContext=Depends(current),s:Session=Depends(db)):
                  if usr.active else ("revoked" if access else "awaiting_activation"),
         "requires_activation":not usr.active and access is None,
         "is_revoked":not usr.active and access is not None} for usr,access,totp in rows]
+
+class CoordinatorDelegationIn(BaseModel):
+    designated:bool
+    reason:str=Field(min_length=8,max_length=500)
+
+
+@router.post("/staff/accounts/{user_id}/coordinator")
+def designate_study_coordinator(user_id:str,data:CoordinatorDelegationIn,
+    u:AuthContext=Depends(current),s:Session=Depends(db)):
+    # Deliberately bypass shared workspace role shortcuts: delegation is PI-only.
+    actor=s.get(User,u.user_id)
+    if not actor or not actor.active or not (actor.pi_authorized or (actor.role=="pi" and not u.workspace_full_access)):
+        raise HTTPException(403,"Only the named PI can designate a study coordinator")
+    target=s.scalar(select(User).where(User.id==user_id).with_for_update())
+    if not target:raise HTTPException(404,"Staff account not found")
+    if target.id==actor.id or target.pi_authorized or target.role not in {"scientist","study_coordinator"}:
+        raise HTTPException(422,"Choose a named project scientist or existing coordinator")
+    if not target.active:
+        raise HTTPException(409,"Only an active staff account can receive or change this delegation")
+    access=s.get(StaffAccess,target.id)
+    if data.designated and (access is not None and access.expires_at.replace(tzinfo=now().tzinfo)<=now()):
+        raise HTTPException(409,"Renew the expired staff access before designating a coordinator")
+    old=target.role
+    target.role="study_coordinator" if data.designated else "scientist"
+    if old!=target.role:
+        s.execute(delete(LoginSession).where(LoginSession.user_id==target.id))
+        audit(s,u,"study_coordinator_delegation","user",target.id,None,
+              {"role":old},{"role":target.role},data.reason)
+        s.commit()
+    return {"username":target.username,"role":target.role,"designated":data.designated}
+
 
 class ReissueStaffIn(BaseModel):
     reason:str=Field(min_length=8,max_length=500)
