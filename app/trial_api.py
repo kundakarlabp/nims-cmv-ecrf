@@ -113,6 +113,14 @@ def scoped_exception_criteria(subject, review, transplant_on, on):
         or subject.consent_on>on or review.reviewed_on>on):
         return set()
     failed={key for key,value in incl.items() if value is False}
+    # An already-enrolled participant may need a new prospective allocation
+    # timing decision even when the historical eligibility checklist passed.
+    # Never rewrite that checklist or retroactively authorize enrollment.
+    if (not failed and baseline.get("is_eligible") is True
+        and exception.get("post_enrollment_timing_review") is True
+        and subject.status=="enrolled" and subject.enrolled_on
+        and subject.enrolled_on<=on and (on-transplant_on).days>10):
+        failed={"vgcv_within_10_days"}
     if not failed or not failed<={"donor_cmv_positive","vgcv_within_10_days"}:
         return set()
     if (exception.get("recorded_donor_cmv_igg")!=subject.donor_cmv_igg
@@ -580,7 +588,7 @@ def eligibility_detail(subject_id:int,u:AuthContext=Depends(current),s:Session=D
     from zoneinfo import ZoneInfo
     today=datetime.now(ZoneInfo("Asia/Kolkata")).date()
     active_scope=approved_exception_criteria(t,row,transplant,today)
-    enrollment_scope=approved_exception_criteria(t,row,transplant,t.enrolled_on) if t.enrolled_on else set()
+    enrollment_scope=approved_exception_criteria(t,row,transplant,t.enrolled_on) if t.enrolled_on and row and not (row.baseline.get("exception_review") or {}).get("post_enrollment_timing_review") else set()
     return {"eligibility":as_dict(row) if row else None,
             "active_exception_criteria":sorted(active_scope),
             "enrollment_exception_criteria":sorted(enrollment_scope)}
@@ -791,6 +799,76 @@ def review_eligibility_exception_pi(subject_id:int,data:EligibilityExceptionPIRe
     return {"subject_id":t.id,"pi_review_recorded":True,
             "status":exception["status"],"protocol_eligible":bool(baseline.get("is_eligible")),
             "approved_exception_criteria":sorted(scope)}
+
+class QuickExceptionApprovalIn(BaseModel):
+    prophylaxis_first_dose_on:date|None=None
+    prophylaxis_not_started:bool=False
+    source_reference:str=Field(min_length=3,max_length=120)
+    reason:str=Field(min_length=12,max_length=1000)
+    amendment_reference:str=Field(min_length=3,max_length=120)
+    amendment_approval_attested:Literal[True]
+    prior_regimen:str|None=Field(default=None,max_length=250)
+
+@router.post("/subjects/{subject_id}/quick-exception-approval")
+def quick_exception_approval(subject_id:int,data:QuickExceptionApprovalIn,
+    u:AuthContext=Depends(current),s:Session=Depends(db)):
+    """One attributed decision, valid today only; no allocation or checklist rewrite."""
+    from types import SimpleNamespace
+    from zoneinfo import ZoneInfo
+    actor=s.get(User,u.user_id)
+    if not actor or not actor.active or not (actor.pi_authorized or actor.role in {"scientist","study_coordinator"} or (actor.role=="pi" and not u.workspace_full_access)):
+        raise HTTPException(403,"Only the named PI, project scientist or coordinator may approve")
+    t=s.scalar(select(TrialSubject).where(TrialSubject.id==subject_id).with_for_update())
+    if not t:raise HTTPException(404,"Study subject not found")
+    p=eligible_patient(s,t.patient_id)
+    if t.status not in {"screened","enrolled"} or s.scalar(select(RandomizationSlot.id).where(RandomizationSlot.subject_id==t.id).limit(1)):
+        raise HTTPException(409,"Only screened or enrolled, not-yet-randomized participants may be reviewed")
+    check=s.get(TrialEligibility,t.id)
+    if not check or not p.transplant_date:
+        raise HTTPException(422,"Signed eligibility and verified transplant date required")
+    today=datetime.now(ZoneInfo("Asia/Kolkata")).date()
+    baseline=dict(check.baseline)
+    previous=baseline.get("exception_review") or {}
+    post_enrollment=t.status=="enrolled"
+    if post_enrollment and (baseline.get("is_eligible") is not True
+        or any(v is not True for v in check.inclusion.values())
+        or (previous and previous.get("post_enrollment_timing_review") is not True)
+        or not t.enrolled_on or not t.study_code or not t.confirmed_by):
+        raise HTTPException(422,"Use investigator review for an existing enrollment exception or nonstandard checklist")
+    if data.prophylaxis_not_started and data.prophylaxis_first_dose_on:
+        raise HTTPException(422,"Choose not started or actual first-dose date, not both")
+    first=data.prophylaxis_first_dose_on
+    if first and not p.transplant_date<=first<=today:
+        raise HTTPException(422,"Actual first-dose date must be between transplant and today")
+    stamp=now().isoformat()
+    exception={
+        "staff_recommend_inclusion":True,"staff_source_reference":data.source_reference,
+        "staff_reason":data.reason,"staff_actor_id":u.user_id,"staff_recorded_at":stamp,
+        "recorded_donor_cmv_igg":t.donor_cmv_igg,"recorded_recipient_cmv_igg":t.recipient_cmv_igg,
+        "transplant_on":p.transplant_date.isoformat(),
+        "prophylaxis_first_dose_on":first.isoformat() if first else None,
+        "prophylaxis_not_started":data.prophylaxis_not_started,
+        "days_to_first_dose":(first-p.transplant_date).days if first else None,
+        "pre_randomization_regimen":data.prior_regimen,
+        "post_enrollment_timing_review":post_enrollment,
+        "pi_decision":"approve_scoped_exception","pi_actor_id":u.user_id,
+        "approval_actor_role":actor.role if actor.role in {"scientist","study_coordinator"} and not actor.pi_authorized else "pi",
+        "pi_reviewed_at":stamp,"pi_reference":data.amendment_reference,"pi_reason":data.reason,
+        "status":"pi_approved_scoped_exception","amendment_approval_attested":True,
+        "pi_approved_on":today.isoformat(),"valid_through":today.isoformat(),
+    }
+    baseline["exception_review"]=exception
+    candidate=SimpleNamespace(baseline=baseline,inclusion=check.inclusion,exclusion=check.exclusion,reviewed_on=check.reviewed_on)
+    scope=scoped_exception_criteria(t,candidate,p.transplant_date,today)
+    if not scope or (post_enrollment and scope!={"vgcv_within_10_days"}):
+        raise HTTPException(422,"Only documented timing or unknown donor exceptions qualify; all other criteria must be met")
+    exception["approved_criteria"]=sorted(scope)
+    old=as_dict(check)
+    check.baseline=baseline;check.updated_at=now()
+    audit(s,u,"eligibility_exception_quick_approval","trial_eligibility",str(t.id),t.patient_id,
+        old,as_dict(check),"Current-day scoped approval; historical eligibility and enrollment retained; no allocation")
+    s.commit()
+    return {"subject_id":t.id,"status":exception["status"],"approved_exception_criteria":sorted(scope),"valid_through":today.isoformat()}
 
 @router.get("/action-worklist")
 def action_worklist(limit:int=Query(default=80,ge=1,le=200),
