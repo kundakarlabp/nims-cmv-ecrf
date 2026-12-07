@@ -308,10 +308,12 @@ def assign(subject_id:int,data:RandomizeInput,u:AuthContext=Depends(current),
         raise HTTPException(403,"Only an authorized clinical workspace account may release an allocation")
     from .trial_api import active_subject
     subject=active_subject(s,subject_id)
+    # Serialize prospective exception approval and allocation on the same participant.
+    s.refresh(subject,with_for_update=True)
     plan,key,row=_next_slot_for_subject(s,subject,lock=True)
     eligibility=s.get(TrialEligibility,subject.id)
     exception=eligibility.baseline.get("exception_review") or {}
-    scoped=exception.get("status")=="pi_approved_scoped_exception" and not eligibility.baseline.get("is_eligible")
+    scoped=exception.get("status")=="pi_approved_scoped_exception" and (not eligibility.baseline.get("is_eligible") or exception.get("post_enrollment_timing_review") is True)
     # Verify the sealed assignment *before* consuming the irreversible slot.
     try:
         assigned_arm=cipher().decrypt(row.encrypted_arm.encode("ascii")).decode("ascii")
