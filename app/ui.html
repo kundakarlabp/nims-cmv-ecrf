@@ -235,6 +235,7 @@ async function finishLogin(r){
   csrf=r.csrf_token;
   window.currentPiAuthorized=!!r.pi_authorized;
   window.currentStudyCoordinator=r.role==='study_coordinator';
+  window.currentProjectScientist=r.role==='scientist';
   window.currentNamedPi=!!r.pi_authorized||(!r.workspace_full_access&&r.role==='pi');
   window.currentWorkspaceFullAccess=!!r.workspace_full_access;window.passwordOnlyLogin=!!r.password_only;
   $('loginPass').value='';$('loginOtp').value='';
