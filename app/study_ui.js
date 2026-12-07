@@ -98,9 +98,10 @@ panel('study','Enrollment',
  '<label><input id="tw-quick-not-started" type="checkbox" style="width:auto"> Prophylaxis not yet started</label>'+
  field('Actual first dose date (if started)','tw-quick-first-dose','date')+
  '<label id="tw-quick-regimen-wrap" class="hide">Previous antiviral regimen (if any)<input id="tw-quick-regimen" maxlength="250"></label>'+
- field('Clinical source reference','tw-quick-source')+
  '<label>Reason<textarea id="tw-quick-reason" maxlength="1000" placeholder="Document the actual reason for delay or unavailable donor result"></textarea></label>'+
- field('Approved amendment reference','tw-quick-amendment')+
+ '<details><summary>External references (optional)</summary>'+
+ field('Clinical source reference (optional)','tw-quick-source')+
+ field('Approved amendment reference (optional)','tw-quick-amendment')+'</details>'+
  '<label><input id="tw-quick-attest" type="checkbox" style="width:auto"> I confirm the approved amendment covers this exception and the patient remains eligible today.</label>'+
  btn('Approve exception for today','tw-quick-approve')+'</section>'+
  '<details class="study-card" id="tw-eligibility-exception-panel"><summary>Detailed screening exception review</summary>'+
@@ -873,7 +874,7 @@ async function loadEligibilityReview(){
  eligibilityDraftStatus(sid?'Loading recorded eligibility…':'Select a patient');
  for(const el of document.querySelectorAll('[data-eligibility]'))el.disabled=!editable;
  for(const id of Object.values(eligibilityDraftInputs))if($(id))$(id).disabled=!editable;
- $('tw-checklist-save').disabled=!editable;
+ $('tw-checklist-save').disabled=!editable;$('tw-checklist-save').classList.toggle('hide',!editable);
  for(const el of document.querySelectorAll('[data-eligibility]')){
   el.value='';el.dataset.autoChecked='';
  }
@@ -933,11 +934,12 @@ async function loadEligibilityReview(){
  const enrolledTiming=subject?.status==='enrolled';
  const showQuick=mayApprove&&r.quick_exception_available===true;
  $('tw-quick-exception-panel').classList.toggle('hide',!showQuick);
+ $('tw-eligibility-exception-panel').classList.toggle('hide',!editable||showQuick);
  if(showQuick){
   $('tw-quick-exception-summary').textContent=(days===null?'':('Post-transplant day '+days+' · '))+(enrolledTiming?'Already enrolled. Only timing approval is needed.':'Signed eligibility contains a permitted exception.')+(r.active_exception_criteria?.length?' · Approval active today.':'');
-  $('tw-quick-source').value=exception?.staff_source_reference||'';
+  $('tw-quick-source').value=exception?.approval_evidence==='named_actor_attestation'?(exception.external_clinical_source_reference||''):(exception?.staff_source_reference||'');
   $('tw-quick-reason').value=exception?.staff_reason||'';
-  $('tw-quick-amendment').value=exception?.pi_reference||'';
+  $('tw-quick-amendment').value=exception?.approval_evidence==='named_actor_attestation'?(exception.external_amendment_reference||''):(exception?.pi_reference||'');
   $('tw-quick-first-dose').value=exception?.prophylaxis_first_dose_on||'';
   $('tw-quick-not-started').checked=exception?.prophylaxis_not_started===true;
   $('tw-quick-regimen').value=exception?.pre_randomization_regimen||'';
@@ -1145,11 +1147,11 @@ $('tw-quick-approve').onclick=()=>{void task('tw-status',async()=>{
  const subject=studySubjects.find(x=>x.id===sid&&x.patient_id===patient);
  if(!subject)throw Error('Select the correct participant first');
  const source=value('tw-quick-source'),reason=value('tw-quick-reason'),amendment=value('tw-quick-amendment');
- if(source.length<3||reason.length<12||amendment.length<3)throw Error('Enter clinical source, reason and approved amendment reference');
+ if(reason.trim().length<12)throw Error('Enter the actual exception reason');
  if(!$('tw-quick-attest').checked)throw Error('Confirm the approved amendment and current eligibility');
  if(!confirm('Approve this participant’s exception for today? This does not randomize the patient.'))return;
  await api('/api/trial/subjects/'+sid+'/quick-exception-approval',{method:'POST',body:JSON.stringify({
-  source_reference:source,reason,amendment_reference:amendment,amendment_approval_attested:true,
+  source_reference:source||null,reason,amendment_reference:amendment||null,amendment_approval_attested:true,
   prophylaxis_first_dose_on:value('tw-quick-first-dose')||null,prophylaxis_not_started:$('tw-quick-not-started').checked,prior_regimen:value('tw-quick-regimen')||null})});
  if(selected!==patient||n('tw-checklist-subject')!==sid)return;
  await loadSubjects();await loadEligibilityReview();
