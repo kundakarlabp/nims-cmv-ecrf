@@ -1273,6 +1273,7 @@ $('tw-checklist-save').onclick=()=>{void task('tw-status',async()=>{
    exclusion:make('exclusion',eligibilityItems.exclusion),
    baseline:{is_eligible:r.eligible===true}
  }};
+ updateConsentPanel();
  notify('tw-status',r.eligible?
   'Eligible. Confirm enrollment below to generate the Study ID and proceed to randomization.':
   r.pending_consent?'Clinical screening criteria met. Record signed consent in step 3 before enrollment.':
@@ -2089,6 +2090,7 @@ function clearParticipant(){
  selected=null;
  for(const id of ['tw-screen-date','tw-consent-date','tw-icf','tw-pis','tw-consent-obtained','tw-initials','tw-screen-age','tw-sex','tw-ratg','tw-digg','tw-rigg','tw-donor','tw-relationship','tw-consent-language','tw-consent-ref','tw-screening-notes','tw-enroll-date','tw-anchor-date'])if($(id)){$(id).value='';$(id).disabled=false;}
  $('tw-screen-save').disabled=true;
+ $('tw-consent-confirmed').checked=false;
  $('currentPatient').textContent='None';$('records').textContent='Select a participant.';$('entryList').textContent='';
  $('doseResult').textContent='';$('arm').disabled=false;
  resetPCRControls();resetDrugControls();
@@ -2102,7 +2104,7 @@ function renderParticipant(context){
  if(changed){
   resetPCRControls();resetDrugControls();
   for(const id of ['tw-screen-date','tw-consent-date','tw-icf','tw-pis','tw-consent-obtained','tw-initials','tw-screen-age','tw-sex','tw-ratg','tw-anchor-date','tw-digg','tw-rigg','tw-donor','tw-relationship','tw-consent-language','tw-consent-ref','tw-screening-notes','tw-enroll-date'])$(id).value='';
-  for(const id of ['tw-pi-consent'])$(id).checked=false;
+  for(const id of ['tw-pi-consent','tw-consent-confirmed'])$(id).checked=false;
   for(const id of ['tw-collected','tw-accession','tw-reported','tw-assay','tw-result-kind','tw-viral-load','tw-loq','tw-qc','tw-result-reason','tw-review-reason','tw-rx-date','tw-issue-date','tw-return-date'])$(id).value='';
   $('tw-rand-eligibility-confirm').checked=false;
   for(const id of ['age','weight','creatinine','sex'])$(id).value='';
