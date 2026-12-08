@@ -488,10 +488,77 @@ def medications_as_of(subject_id:int,as_of:date,
         TrialCRFEntry.occurred_on<=as_of
     ).order_by(TrialCRFEntry.occurred_on.desc(),TrialCRFEntry.id.desc())).all()
     from types import SimpleNamespace
-    return {"records":[dict(visible_entry(row,review_state(s,row)),
-                       recorded_end_before_visit=ended,same_day_ambiguity=ambiguous)
-                  for row,ended,ambiguous in medication_reconciliation_rows(rows,SimpleNamespace(occurred_on=as_of))],
-            "note":"Previous documented regimen; verify actual use before confirming."}
+    records=[]
+    for row,ended,ambiguous in medication_reconciliation_rows(rows,SimpleNamespace(occurred_on=as_of)):
+        p=row.payload
+        status="ambiguous" if ambiguous else "ended" if ended else {
+            "prescribed":"documented_prescription","withheld":"withheld","discontinued":"discontinued"}[p["record_type"]]
+        key=lambda x:(x.get("drug")," ".join(x.get("other_drug","").casefold().split()) if x.get("drug")=="other" else "")
+        prior=next((old for old in rows if old.occurred_on<row.occurred_on and
+                    old.payload.get("record_type")=="prescribed" and key(old.payload)==key(p)),None)
+        records.append(dict(visible_entry(row,review_state(s,row)),
+                       recorded_end_before_visit=ended,same_day_ambiguity=ambiguous,
+                       medication_status=status,
+                       prior_prescription=visible_entry(prior,review_state(s,prior)) if prior else None))
+    return {"records":records,"note":"Latest documented order status, not proof of actual use. Prior prescriptions are shown for reconciliation only. Do not automatically restart or prescribe."}
+
+@router.get("/subjects/{subject_id}/clinical-insights")
+def clinical_insights(subject_id:int,as_of:date|None=None,
+                       u:AuthContext=Depends(current),s:Session=Depends(db)):
+    from zoneinfo import ZoneInfo
+    from datetime import datetime
+    from .clinical_insights import exposure_summary, lab_trends
+    allow_read(u,"Q_visit")
+    subject=find_subject(s,subject_id)
+    current_day=datetime.now(ZoneInfo("Asia/Kolkata")).date()
+    as_of=as_of or current_day
+    if as_of>current_day:raise HTTPException(422,"Future review date")
+    sections=[k for k in ("M_medication","D_adherence","N_laboratory","C_baseline","E_followup")
+              if u.role in FORM_EDITOR[k] or ('pi' in FORM_EDITOR[k] and u.pi_authorized)]
+    rows=s.scalars(select(TrialCRFEntry).where(
+        TrialCRFEntry.subject_id==subject.id,TrialCRFEntry.section.in_(sections),
+        TrialCRFEntry.occurred_on<=as_of).order_by(TrialCRFEntry.occurred_on,TrialCRFEntry.id)).all()
+    result={"as_of":as_of,"trends":lab_trends(rows)}
+    if {"M_medication","D_adherence"}.issubset(sections):
+        result["exposure"]=exposure_summary(rows,as_of)
+    # Never plot an unverified or nonquantified result as a numeric zero.
+    pcr=s.scalars(select(PCRRecord).where(PCRRecord.subject_id==subject.id,
+        PCRRecord.status=="verified",PCRRecord.collected_on<=as_of,
+        PCRRecord.reported_on<=as_of).order_by(PCRRecord.collected_on,PCRRecord.id)).all()
+    result["trends"]["cmv_pcr"]={"label":"Verified CMV PCR","unit":"IU/mL","points":[
+        {"on":row.collected_on.isoformat(),"value":row.quantitative_iu_ml if row.result_kind=="quantified" else None,
+         "result_kind":row.result_kind,"specimen_code":row.specimen_code} for row in pcr]}
+    return result
+
+class VisitDosePreview(BaseModel):
+    sample_on:date
+    age:int=Field(ge=18,le=120)
+    weight_kg:float=Field(ge=20,le=300)
+    creatinine_mg_dl:float=Field(ge=0.2,le=20)
+    sex_for_cg:Literal["male","female"]
+    stable_creatinine_confirmed:bool
+    weight_convention_confirmed:bool
+    dialysis:Literal["yes","no","unknown"]
+
+@router.post("/subjects/{subject_id}/visit-dose-preview")
+def visit_dose_preview(subject_id:int,data:VisitDosePreview,
+                       u:AuthContext=Depends(current),s:Session=Depends(db)):
+    from .randomization import read_allocation
+    from .main import cg_dose
+    from zoneinfo import ZoneInfo
+    from datetime import datetime
+    allow_read(u,"N_laboratory")
+    subject=find_subject(s,subject_id)
+    allocation=read_allocation(subject_id,u,s)
+    arm=allocation.get("assigned_arm_mg")
+    if not arm:raise HTTPException(403,"Authorized released allocation required for protocol dose preview")
+    if data.sample_on>datetime.now(ZoneInfo("Asia/Kolkata")).date():
+        raise HTTPException(422,"Future sample date")
+    if not data.stable_creatinine_confirmed or not data.weight_convention_confirmed or data.dialysis!="no":
+        return {"available":False,"warning":"Stable creatinine, validated weight convention and no dialysis must be confirmed. Review manually for unstable renal function or dialysis."}
+    result=cg_dose(data.age,data.weight_kg,data.creatinine_mg_dl,
+                  0.85 if data.sex_for_cg=="female" else 1.0,int(arm))
+    return dict(result,available=True,sample_on=data.sample_on)
 
 class CRFEditIn(BaseModel):
     expected_revision:int=Field(ge=1)
