@@ -69,7 +69,8 @@ def test_incorrect_dose_does_not_inflate_adherence():
 
 def test_ambiguous_same_day_and_treatment_transition():
     x=exposure_summary([rx(1),rx(1,dose_per_administration=900),rx(3,indication="cmv_treatment")],day(5))
-    assert x["unknown_schedule_days"]==5
+    assert x["unknown_schedule_days"]==2
+    assert x["period_end_on"]=="2026-10-02"
     assert x["documented_prescribed_doses"]==0
     assert not x["complete_documented_coverage"]
 
@@ -89,3 +90,16 @@ def test_explicit_assessment_dates_validate():
         validate_payload("D_adherence",dict(data,assessment_through_on="2026-10-06"))
     with pytest.raises(ValueError):
         validate_payload("D_adherence",dict(data,assessment_through_on="2026-09-30"))
+
+
+def test_completed_course_excludes_post_stop_days():
+    x=exposure_summary([rx(1),assess(4,1,3),rx(4,record_type="discontinued")],day(10))
+    assert x["period_end_on"]=="2026-10-03"
+    assert x["documented_prescribed_doses"]==3
+    assert x["cumulative_actual_mg"]==1350
+    assert x["complete_documented_coverage"]
+
+def test_consecutive_missed_doses_derived_from_schedule():
+    x=exposure_summary([rx(1,frequency="every_48_hours"),missed(5,2,5,None,miss_pattern="consecutive")],day(5))
+    assert x["documented_missed_doses"]==2
+    assert x["documented_missed_mg"]==900
