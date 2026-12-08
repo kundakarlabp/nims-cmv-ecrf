@@ -348,7 +348,7 @@ const mainButtons={};
 const firstLegacyNavButton=menu.firstElementChild;
 for(const [key,label,route] of [
  ['overview','Overview','dashboard'],['patients','Patients','study'],
- ['worklist','Worklist','tasks'],['reports','Review & reports','review'],
+ ['worklist','Worklist','tasks'],['inventory','Project pharmacy','inventory'],['reports','Review & reports','review'],
  ['staff','Staff access','staff'],['account','My account','security']]){
  const b=document.createElement('button');b.type='button';b.id='tw-nav-'+key;
  b.className='tw-main-nav';b.textContent=label;b.onclick=()=>{void tab(route);};
@@ -887,11 +887,12 @@ function syncNavigation(){
  for(const [key,b] of Object.entries(mainButtons)){
   const match=key==='patients'?isPatient:key==='overview'?name==='dashboard':
    key==='worklist'?name==='tasks':key==='reports'?name==='review'||name==='due':
-   key==='staff'?name==='staff':name==='security';
+   key==='inventory'?name==='inventory':key==='staff'?name==='staff':name==='security';
   b.classList.toggle('active',match);
   if(match)b.setAttribute('aria-current','page');else b.removeAttribute('aria-current');
  }
  mainButtons.staff.hidden=!window.currentAdmin&&!window.currentPiAuthorized;
+ mainButtons.inventory.hidden=!['pi','pharmacy','scientist','monitor','admin'].includes(document.getElementById('currentRole').textContent.trim());
  banner.classList.toggle('hide',!isPatient);
  context.classList.toggle('hide',!isPatient||!['pi','consultant','scientist','pg','nurse','technician','microbiology','pharmacy','monitor'].includes(document.getElementById('currentRole').textContent.trim()));
  subnav.classList.toggle('hide',!isPatient);
