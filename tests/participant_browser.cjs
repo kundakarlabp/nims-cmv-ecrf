@@ -12,7 +12,7 @@ const f=(label,type='text',required=false)=>({label,type,required});
 const forms={M_medication:{title:'M. Medication exposure',repeat:'event',supplementary:true,fields:{
  start_on:f('Effective date','date',true),source_reference:f('Source','text',true),
  dose_per_administration:f('Dose','number'),drug:f('Drug'),clinical_visit_id:f('Linked visit','integer')}},
- N_laboratory:{title:'N. Laboratory',repeat:'event',supplementary:true,fields:{sample_on:f('Sample date','date',true),wbc_per_ul:f('WBC','number'),neutrophil_percent:f('Neutrophils (%)','number'),anc_per_ul:f('ANC','number')}},
+ N_laboratory:{title:'N. Laboratory',repeat:'event',supplementary:true,fields:{sample_on:f('Sample date','date',true),wbc_per_ul:f('WBC','number'),neutrophil_percent:f('Neutrophils (%)','number'),anc_per_ul:f('ANC','number'),creatinine_mg_dl:f('Creatinine','number'),weight_kg:f('Weight','number'),dialysis:{...f('Dialysis','select'),choices:['yes','no','unknown']}}},
  O_infection:{title:'O. Infection',repeat:'event',supplementary:true,fields:{onset_on:f('Onset','date',true)}},
  E_followup:{title:'E. Scheduled follow-up',repeat:'month',fields:{
    scheduled_month:{...f('Protocol visit month','select',true),choices:['1','2','3','4','6','9','12']},
@@ -160,6 +160,8 @@ const forms={M_medication:{title:'M. Medication exposure',repeat:'event',supplem
      }
     }
    }else if(p.endsWith('/medications-as-of')||p.endsWith('/ongoing-adherence'))result={records:[],note:'Synthetic history'};
+   else if(p.endsWith('/clinical-insights'))result={exposure:{available:true,note:'Documented exposure only',first_documented_on:'2026-10-01',as_of:'2026-10-08',assessed_days:4,calendar_days:8,unknown_schedule_days:0,documented_prescribed_doses:8,documented_prescribed_mg:3600,documented_missed_doses:1,documented_missed_mg:450,assessed_actual_mg:1350,assessed_actual_doses:3,adherence_evaluable_prescribed_doses:4,adherence_evaluable_taken_doses:3,assessed_dose_adherence_percent:75,cumulative_actual_mg:null,warnings:[]},trends:{anc:{label:'ANC',unit:'/µL',points:[{on:'2026-10-01',value:2000},{on:'2026-10-08',value:1000}]},cmv_pcr:{label:'Verified CMV PCR',unit:'IU/mL',points:[{on:'2026-10-08',value:null,result_kind:'not_detected'}]}}};
+   else if(p.endsWith('/visit-dose-preview')){const body=route.request().postDataJSON();writes.push({p,body});result={available:true,crcl_ml_min:75,warning:'Requires clinician confirmation'};}
    else if(p.endsWith('/visit-bundle')){const body=route.request().postDataJSON();writes.push({p,body});result={entry_id:225,revision:1};}
    else if(p.endsWith('/entries'))result={entries:[]};
    else if(p.endsWith('/timeline')){
@@ -289,6 +291,19 @@ const forms={M_medication:{title:'M. Medication exposure',repeat:'event',supplem
   await page.fill('#tw-integrated-visit [data-bundle-field="wbc_per_ul"]','4000');
   await page.fill('#tw-integrated-visit [data-bundle-field="neutrophil_percent"]','25');
   assert.match(await page.textContent('#tw-integrated-visit [data-bundle-section="N_laboratory"] .bundle-calculated'),/1000.00/);
+  await page.fill('#tw-integrated-visit [data-bundle-field="creatinine_mg_dl"]','1');
+  await page.fill('#tw-integrated-visit [data-bundle-field="weight_kg"]','60');
+  await page.selectOption('#tw-integrated-visit [data-bundle-field="dialysis"]','no');
+  await page.getByText('Renal-adjusted dose preview (advisory)',{exact:true}).click();
+  await page.fill('[data-renal-age]','50');
+  await page.selectOption('[data-renal-sex]','male');
+  await page.check('[data-renal-stable]');
+  await page.check('[data-renal-weight]');
+  await page.click('[data-renal-preview]');
+  await page.waitForFunction(()=>document.querySelector('[data-renal-result]').textContent.includes('CrCl 75'));
+  const preview=writes.find(x=>x.p==='/api/trial/crf/subjects/2/visit-dose-preview');
+  assert.equal(preview.body.creatinine_mg_dl,1);
+  assert.equal(preview.body.weight_kg,60);
   await page.click('#tw-bundle-submit');
   await page.waitForFunction(()=>$('tw-integrated-visit').classList.contains('hide'));
   const savedBundle=writes.find(x=>x.p==='/api/trial/crf/subjects/2/visit-bundle');
@@ -296,6 +311,11 @@ const forms={M_medication:{title:'M. Medication exposure',repeat:'event',supplem
   assert.equal(savedBundle.body.details[0].payload.wbc_per_ul,4000);
   assert.equal(savedBundle.body.details[0].payload.anc_per_ul,undefined,'Calculated count is derived by server');
   assert.equal(savedBundle.body.visit.payload.visit_on,'2026-10-08');
+  await page.locator('#tw-clinical-insights summary').first().click();
+  await page.waitForFunction(()=>$('tw-insights-content').textContent.includes('Cumulative actual mg'));
+  assert.match(await page.textContent('#tw-insights-content'),/75/);
+  assert.equal(await page.locator('#tw-insights-content svg circle').count(),2,'Nonquantified PCR is not plotted at zero');
+  assert.match(await page.textContent('#tw-insights-content'),/not detected/);
   await page.locator('[data-clinical-visit="223"] summary').filter({hasText:'Medication reconciliation'}).click();
   await page.click('[data-med-reconcile="223"]');
   await page.waitForFunction(()=>document.querySelector('[data-med-summary="223"]').textContent.includes('prednisolone'));
