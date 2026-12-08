@@ -551,13 +551,16 @@ def visit_dose_preview(subject_id:int,data:VisitDosePreview,
     subject=find_subject(s,subject_id)
     allocation=read_allocation(subject_id,u,s)
     arm=allocation.get("assigned_arm_mg")
-    if not arm:raise HTTPException(403,"Authorized released allocation required for protocol dose preview")
     if data.sample_on>datetime.now(ZoneInfo("Asia/Kolkata")).date():
         raise HTTPException(422,"Future sample date")
     if not data.stable_creatinine_confirmed or not data.weight_convention_confirmed or data.dialysis!="no":
         return {"available":False,"warning":"Stable creatinine, validated weight convention and no dialysis must be confirmed. Review manually for unstable renal function or dialysis."}
-    result=cg_dose(data.age,data.weight_kg,data.creatinine_mg_dl,
-                  0.85 if data.sex_for_cg=="female" else 1.0,int(arm))
+    factor=0.85 if data.sex_for_cg=="female" else 1.0
+    if not arm:
+        crcl=(140-data.age)*data.weight_kg/(72*data.creatinine_mg_dl)*factor
+        return {"available":True,"crcl_ml_min":round(crcl,2),"sample_on":data.sample_on,
+                "warning":"Protocol dose unavailable without authorized released allocation; no treatment recommendation."}
+    result=cg_dose(data.age,data.weight_kg,data.creatinine_mg_dl,factor,int(arm))
     return dict(result,available=True,sample_on=data.sample_on)
 
 class CRFEditIn(BaseModel):
