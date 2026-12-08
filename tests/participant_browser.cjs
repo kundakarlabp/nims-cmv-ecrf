@@ -392,7 +392,7 @@ const forms={M_medication:{title:'M. Medication exposure',repeat:'event',supplem
   await page.fill('#tw-screening-notes','TEST: protocol screening reviewed from source.');
   await page.selectOption('#tw-digg','positive');await page.selectOption('#tw-rigg','positive');
   await page.selectOption('#tw-donor','living');await page.selectOption('#tw-relationship','living_related');
-  await page.selectOption('#tw-consent-language','English');
+  
   for(const [id,v] of Object.entries({'tw-initials':'TS','tw-screen-age':'50'}))await page.fill('#'+id,v);
   await page.selectOption('#tw-sex','male');await page.selectOption('#tw-ratg','true');
   await page.click('#tw-screen-save');
@@ -410,8 +410,8 @@ const forms={M_medication:{title:'M. Medication exposure',repeat:'event',supplem
   assert.equal(await page.isDisabled('#tw-inline-rand-submit'),true,
    'Exception-review controls must never release a concealed allocation');
 
-  assert.equal(await page.inputValue('[data-eligibility="inclusion"][data-key="written_consent"]'),'true',
-   'Recorded signed consent is suggested without guessing unknown results');
+  assert.equal(await page.locator('#tw-progress-step-1 #tw-consent-date').count(),0);
+   assert.equal(await page.locator('[data-eligibility="inclusion"][data-key="written_consent"]').count(),0);
   await page.fill('#tw-age','50');
   await page.fill('#tw-eligibility-notes','Unfinished synthetic review - retain the entered value');
   await page.evaluate(async()=>{await tab('dashboard');await tab('study');});
@@ -426,7 +426,7 @@ const forms={M_medication:{title:'M. Medication exposure',repeat:'event',supplem
   for(const el of await page.locator('[data-eligibility]').all())await el.selectOption(await el.getAttribute('data-eligibility')==='inclusion'?'true':'false');
   await page.click('#tw-checklist-save');await page.waitForFunction(()=>$('tw-status').textContent.includes('Record signed consent'));
   assert.equal(eligibilityDrafts.has(4),false,'Signed eligibility clears the private working draft');
-  // Saving eligibility advances to enrollment; reopening an earlier step is
+  // Saving clinical eligibility advances to consent; reopening an earlier step is
   // always available when a source measurement needs correction.
   await page.locator('#tw-progress-step-2 > summary').click();
   await page.fill('#tw-age','51');
@@ -436,7 +436,19 @@ const forms={M_medication:{title:'M. Medication exposure',repeat:'event',supplem
   await page.fill('#tw-age','50');
   await page.click('#tw-checklist-save');
   await page.waitForFunction(()=>window.cmvEligibilityDirty===false);
-  await page.evaluate(async()=>{await tab('randomization');});
+   await page.waitForFunction(()=>$('tw-progress-step-3').open);
+   assert.equal(await page.isDisabled('#tw-enroll-save'),true,'No enrollment before signed consent');
+   await page.fill('#tw-consent-date','2026-10-02');
+   await page.selectOption('#tw-consent-language','English');
+   for(const [id,v] of Object.entries({'tw-icf':'ICF v3','tw-pis':'PIS v3',
+    'tw-consent-obtained':'Synthetic investigator','tw-consent-ref':'TEST-SIGNED-ICF-4'}))
+    await page.fill('#'+id,v);
+   await page.check('#tw-consent-confirmed');
+   await page.click('#tw-consent-save');
+   await page.waitForFunction(()=>$('tw-status').textContent.includes('Signed consent recorded'));
+   assert.equal(writes.filter(x=>x.p==='/api/trial/subjects/4/consent').length,1);
+   assert.equal(writes.find(x=>x.p==='/api/trial/screening').body.consent_on,undefined);
+   await page.evaluate(async()=>{await tab('randomization');});
   assert.match(await page.textContent('#tw-rand-progress'),/Screened/);
   assert.equal(await page.isDisabled('#tw-rand-assign'),true);
   await page.click('#tw-rand-continue');
