@@ -50,13 +50,24 @@ def exposure_summary(rows,as_of):
         return {"as_of":as_of.isoformat(),"available":False,"note":"No dated valganciclovir prescription/hold history. Enter actual prescription; dispensing is not evidence of use."}
     first=next((d for d in starts if any(p.get("indication")=="study_prophylaxis" for p in meds[d])),None)
     if first is None:return {"as_of":as_of.isoformat(),"available":False,"note":"No dated study-prophylaxis prescription history."}
-    if (as_of-first).days>730:
+    period_end=as_of
+    final_date=starts[-1]
+    final_group=meds[final_date]
+    course_status="ongoing_or_not_documented_as_completed"
+    if len(final_group)==1:
+        final=final_group[0]
+        if final.get("indication")!="study_prophylaxis" or final.get("record_type")=="discontinued":
+            period_end=final_date-timedelta(days=1)
+            course_status="documented_stop_or_transition"
+    if period_end<first:
+        return {"as_of":as_of.isoformat(),"available":False,"note":"No reconstructible prophylaxis prescription before the documented stop or transition."}
+    if (period_end-first).days>730:
         return {"as_of":as_of.isoformat(),"available":False,"note":"History exceeds supported two-year review interval; reconcile dates."}
     plans={}
     hold_days=0
     for i,start in enumerate(starts):
-        if start<first:continue
-        last=min(as_of,starts[i+1]-timedelta(days=1) if i+1<len(starts) else as_of)
+        if start<first or start>period_end:continue
+        last=min(period_end,starts[i+1]-timedelta(days=1) if i+1<len(starts) else period_end)
         group=meds[start]
         if len(group)!=1:
             warnings.add("Multiple same-day valganciclovir records; sequence unknown.")
@@ -89,7 +100,7 @@ def exposure_summary(rows,as_of):
             if status in ("taken_as_prescribed","missed","incorrect_dose"):
                 warnings.add("Some adherence records lack a complete explicit assessment interval.")
             continue
-        if start<first or end>as_of:
+        if start<first or end>period_end:
             warnings.add("An adherence interval extends outside the reconstructed prescription history.")
             continue
         intervals.append((start,end,p))
@@ -119,6 +130,11 @@ def exposure_summary(rows,as_of):
         if status=="taken_as_prescribed":actual=(n,mg)
         elif status=="missed":
             missed=p.get("missed_doses"); unit=p.get("prescribed_dose_mg")
+            if missed is None and p.get("miss_pattern")=="consecutive":
+                missed=n  # All scheduled doses in explicitly documented consecutive interruption.
+            elif p.get("miss_pattern")=="consecutive" and missed!=n:
+                warnings.add("Consecutive interruption count disagrees with scheduled doses; reconcile dates and count.")
+                continue
             if not isinstance(missed,int) or isinstance(missed,bool) or missed<0 or missed>n:
                 warnings.add("Missed dose count is absent or exceeds reconstructed scheduled doses.")
                 continue
@@ -143,9 +159,9 @@ def exposure_summary(rows,as_of):
             assessed_plan_doses+=n;assessed_plan_mg+=mg;evaluated_intervals+=1
     planned_n=sum(len(v) for v in plans.values())
     planned_mg=sum(sum(v) for v in plans.values())
-    expected_days=(as_of-first).days+1
+    expected_days=(period_end-first).days+1
     complete=len(covered)==expected_days and len(plans)==expected_days
-    return {"available":True,"as_of":as_of.isoformat(),"first_documented_on":first.isoformat(),
+    return {"available":True,"as_of":as_of.isoformat(),"first_documented_on":first.isoformat(),"period_end_on":period_end.isoformat(),"course_status":course_status,
         "calendar_days":expected_days,"known_schedule_days":len(plans),"unknown_schedule_days":expected_days-len(plans),
         "documented_hold_or_stop_days":hold_days,"documented_prescribed_doses":planned_n,"documented_prescribed_mg":round(planned_mg,3),
         "documented_missed_doses":known_missed,"documented_missed_mg":None if missed_mg_incomplete else round(known_missed_mg,3),
