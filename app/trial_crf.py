@@ -270,13 +270,28 @@ def save_draft(subject_id:int,section:str,data:CRFDraftInput,
                u:AuthContext=Depends(current),s:Session=Depends(db)):
     allow_write(u,section);subject=find_subject(s,subject_id)
     enforce_record_date(subject,data.occurred_on,section)
-    checked=validate_crf(section,data.payload,partial=True)
-    enforce_visit_link(s,subject,checked)
-    enforce_source_date(section,checked,data.occurred_on)
+    if section=="Q_visit" and data.occurrence_key=="BUNDLE":
+        try:bundle=VisitBundleIn.model_validate(data.payload)
+        except ValueError as err:raise HTTPException(422,"Invalid integrated visit draft") from err
+        if bundle.visit.section!="Q_visit" or bundle.visit.occurred_on!=data.occurred_on:
+            raise HTTPException(422,"Draft visit date mismatch")
+        for item in [bundle.visit,*bundle.details]:
+            if item.section not in {"Q_visit","M_medication","N_laboratory","O_infection","D_adherence","E_followup","H_adverse_event","I_clinical_outcome"}:
+                raise HTTPException(422,"Unsupported visit draft section")
+            allow_write(u,item.section)
+            if "clinical_visit_id" in item.payload:raise HTTPException(422,"Manual visit link prohibited")
+            validate_crf(item.section,item.payload,partial=True)
+            enforce_record_date(subject,item.occurred_on,item.section)
+        checked=bundle.model_dump(mode="json")
+    else:
+        checked=validate_crf(section,data.payload,partial=True)
+        enforce_visit_link(s,subject,checked)
+        enforce_source_date(section,checked,data.occurred_on)
     if len(str(checked))>25000:raise HTTPException(413,"Draft too large")
     # Occurrence keys for draft forms: MAIN, M01 etc, or NEW for event work.
     if data.occurrence_key not in ("MAIN","NEW") and not (
-        section=="E_followup" and data.occurrence_key in {"M01","M02","M03","M04","M06","M09","M12"}):
+        (section=="E_followup" and data.occurrence_key in {"M01","M02","M03","M04","M06","M09","M12"}) or
+        (section=="Q_visit" and data.occurrence_key=="BUNDLE")):
         raise HTTPException(422,"Invalid draft occurrence")
     d=s.scalar(select(TrialCRFDraft).where(TrialCRFDraft.user_id==u.user_id,
         TrialCRFDraft.subject_id==subject.id,TrialCRFDraft.section==section,
@@ -344,7 +359,7 @@ def submit_crf(subject_id:int,data:CRFSubmitIn,
             "review_status":"pending"}
 
 class VisitBundleIn(BaseModel):
-    request_id:str=Field(min_length=16,max_length=64,pattern=r"^[a-zA-Z0-9-]+$")
+    request_id:str=Field(min_length=16,max_length=54,pattern=r"^[a-zA-Z0-9-]+$")
     visit:CRFSubmitIn
     details:list[CRFSubmitIn]=Field(default_factory=list,max_length=40)
 
