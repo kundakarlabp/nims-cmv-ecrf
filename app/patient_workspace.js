@@ -433,8 +433,7 @@ screeningCard.insertBefore(moreScreening,screeningSave);
 const screenHint=document.createElement('p');screenHint.className='hint';
 screenHint.textContent='Save screening without requiring consent. Complete clinical eligibility, then record signed informed consent before enrollment.';
 screeningCard.prepend(screenHint);
-for(const id of ['tw-pis','tw-consent-language','tw-consent-obtained','tw-initials',
-                 'tw-screen-age','tw-sex','tw-relationship']){
+for(const id of ['tw-initials','tw-screen-age','tw-sex','tw-relationship']){
  const control=document.getElementById(id);
  if(control?.closest('label'))moreScreening.appendChild(control.closest('label'));
 }
@@ -829,7 +828,11 @@ async function updateWorkflow(){
   const enrollmentException=Boolean(eligibility?.enrollment_exception_criteria?.length);
   const piException=activeException||enrollmentException;
   const timingApprovalNeeded=s?.status==='enrolled'&&!clinical.allocation?.randomized&&eligibility?.quick_exception_available===true&&!activeException;
-  const eligible=eligibility?.eligibility?.baseline?.is_eligible===true||piException;
+  const review=eligibility?.eligibility,inc=review?.inclusion||{},exc=review?.exclusion||{};
+  const clinicallyEligible=Boolean(review&&
+    Object.entries(inc).every(([key,v])=>key==='written_consent'||v===true)&&
+    Object.values(exc).every(v=>v===false));
+  const eligible=review?.baseline?.is_eligible===true||piException;
   const pendingConsent=s?.screening_disposition==='eligible_pending_consent';
   const amendmentPending=s?.screening_disposition==='ineligible_pending_amendment';
   const roleName=document.getElementById('currentRole').textContent.trim();
@@ -840,12 +843,17 @@ async function updateWorkflow(){
   const ineligible=s?.screening_disposition==='ineligible'||(checked&&!eligible&&!pendingConsent&&!eligibility?.eligibility?.baseline?.requires_source_reverification);
   const randomized=Boolean(clinical.allocation?.randomized);
   const status=[
-   {complete:!!s&&s.status!=='consent_declined',
-    blocked:s?.status==='consent_declined',
-    label:s?.status==='consent_declined'?'Consent declined':s?.consent_recorded?'Screened · consent recorded':s?'Screened · consent pending':'Not started'},
-   {complete:eligible&&!timingApprovalNeeded,blocked:ineligible,label:timingApprovalNeeded?'Timing approval required':eligible?(piException?(activeException?'Exception approved':'Exception approved at enrollment'):'Confirmed'):pendingConsent?'Consent pending':amendmentPending?'Amendment pending':ineligible?'Ineligible':'Pending review'},
-   {complete:!!s?.enrolled_on,blocked:ineligible||s?.status==='consent_declined',label:s?.enrolled_on?'Enrolled':ineligible?'Not applicable':'Pending'},
-   {complete:randomized,blocked:ineligible||s?.status==='consent_declined'||timingApprovalNeeded||(!randomized&&enrollmentException&&!activeException),label:randomized?'Randomized':timingApprovalNeeded||(enrollmentException&&!activeException)?'Timing approval required':ineligible?'Not applicable':'Pending'}
+   {complete:!!s&&s.status!=='consent_declined',blocked:s?.status==='consent_declined',
+    label:s?.status==='consent_declined'?'Consent declined':s?'Screened':'Not started'},
+   {complete:clinicallyEligible||eligible,blocked:ineligible&&!amendmentPending,
+    label:clinicallyEligible?'Clinical criteria reviewed':eligible?'Exception approved':
+      amendmentPending?'Exception review pending':ineligible?'Ineligible':'Pending review'},
+   {complete:!!s?.consent_recorded,blocked:s?.status==='consent_declined',
+    label:s?.consent_recorded?'Signed consent recorded':s?.status==='consent_declined'?'Consent declined':'Consent pending'},
+   {complete:!!s?.enrolled_on,blocked:ineligible||s?.status==='consent_declined'||!s?.consent_recorded,
+    label:s?.enrolled_on?'Enrolled':ineligible?'Not applicable':'Pending'},
+   {complete:randomized,blocked:ineligible||s?.status==='consent_declined'||timingApprovalNeeded||(!randomized&&enrollmentException&&!activeException),
+    label:randomized?'Randomized':timingApprovalNeeded||(enrollmentException&&!activeException)?'Timing approval required':ineligible?'Not applicable':'Pending'}
   ];
   for(let i=0;i<steps.length;i++){
    const stage=status[i];
@@ -862,7 +870,7 @@ async function updateWorkflow(){
   document.getElementById('tw-next-pcr').classList.toggle('done',!!s?.enrolled_on);
   document.getElementById('tw-next-rand').classList.toggle('done',randomized);
   window.cmvRenderTrialCompletion(clinical);
-  const key=(s?.id||'none')+':'+s?.status+':'+eligible+':'+randomized+':'+timingApprovalNeeded+':'+activeException;
+  const key=(s?.id||'none')+':'+s?.status+':'+eligible+':'+Boolean(s?.consent_recorded)+':'+randomized+':'+timingApprovalNeeded+':'+activeException;
   if(lastPatient!==id||lastKey!==key){
    let next=status.findIndex(x=>!x.complete&&!x.blocked);
    if(next<0)next=4;
