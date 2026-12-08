@@ -12,7 +12,7 @@ const f=(label,type='text',required=false)=>({label,type,required});
 const forms={M_medication:{title:'M. Medication exposure',repeat:'event',supplementary:true,fields:{
  start_on:f('Effective date','date',true),source_reference:f('Source','text',true),
  dose_per_administration:f('Dose','number'),drug:f('Drug'),clinical_visit_id:f('Linked visit','integer')}},
- N_laboratory:{title:'N. Laboratory',repeat:'event',supplementary:true,fields:{sample_on:f('Sample date','date',true)}},
+ N_laboratory:{title:'N. Laboratory',repeat:'event',supplementary:true,fields:{sample_on:f('Sample date','date',true),wbc_per_ul:f('WBC','number'),neutrophil_percent:f('Neutrophils (%)','number'),anc_per_ul:f('ANC','number')}},
  O_infection:{title:'O. Infection',repeat:'event',supplementary:true,fields:{onset_on:f('Onset','date',true)}},
  E_followup:{title:'E. Scheduled follow-up',repeat:'month',fields:{
    scheduled_month:{...f('Protocol visit month','select',true),choices:['1','2','3','4','6','9','12']},
@@ -150,15 +150,18 @@ const forms={M_medication:{title:'M. Medication exposure',repeat:'event',supplem
    }else if(p==='/api/trial/crf/schema')result={forms};
    else if(p.endsWith('/visits/223/medications'))result={visit_id:223,records:[{occurred_on:'2026-10-03',review_status:'verified',payload:{drug:'prednisolone',record_type:'prescribed',dose_per_administration:20,dose_unit:'mg',frequency:'once_daily'}}],note:'Recorded regimen only'};
    else if(p.includes('/drafts/')){
-    const key=p+'?occurrence_key=NEW';
+    const key=p+'?occurrence_key='+(url.searchParams.get('occurrence_key')||'NEW');
     if(method==='PUT'){const body=route.request().postDataJSON();writes.push({p,body});
       const revision=(drafts.get(key)?.revision||0)+1;drafts.set(key,{...body,revision});result={revision};}
+    else if(method==='DELETE'){drafts.delete(key);result={ok:true};}
     else {result={draft:drafts.get(key)||null};
      if(holdOldDraft&&p.includes('/subjects/1/')){
       holdOldDraft=false;await new Promise(resolve=>{releaseOldDraft=resolve;});
      }
     }
-   }else if(p.endsWith('/entries'))result={entries:[]};
+   }else if(p.endsWith('/medications-as-of')||p.endsWith('/ongoing-adherence'))result={records:[],note:'Synthetic history'};
+   else if(p.endsWith('/visit-bundle')){const body=route.request().postDataJSON();writes.push({p,body});result={entry_id:225,revision:1};}
+   else if(p.endsWith('/entries'))result={entries:[]};
    else if(p.endsWith('/timeline')){
     if(courseFailures>0){courseFailures--;return route.abort('failed');}
     const sid=Number(p.split('/')[5]);
@@ -278,6 +281,21 @@ const forms={M_medication:{title:'M. Medication exposure',repeat:'event',supplem
   assert.equal(await page.locator('[data-clinical-visit="223"] [data-course-edit="222"]').count(),1,'Medication is linked to correct visit');
   assert.equal(await page.locator('[data-clinical-visit="224"] [data-course-edit="222"]').count(),0,'Medication is not duplicated into second visit');
   assert.equal(await page.locator('[data-course-form="Q_visit"]').count(),1,'Direct new visit action');
+  await page.click('[data-course-form="Q_visit"]');
+  await page.waitForSelector('#tw-integrated-visit:not(.hide)');
+  await page.fill('#tw-integrated-visit [data-bundle-section="Q_visit"] [data-bundle-field="visit_on"]','2026-10-08');
+  await page.selectOption('#tw-integrated-visit [data-bundle-field="visit_type"]','outpatient');
+  await page.getByRole('button',{name:'+ Laboratory results',exact:true}).click();
+  await page.fill('#tw-integrated-visit [data-bundle-field="wbc_per_ul"]','4000');
+  await page.fill('#tw-integrated-visit [data-bundle-field="neutrophil_percent"]','25');
+  assert.match(await page.textContent('#tw-integrated-visit [data-bundle-section="N_laboratory"] .bundle-calculated'),/1000.00/);
+  await page.click('#tw-bundle-submit');
+  await page.waitForFunction(()=>$('tw-integrated-visit').classList.contains('hide'));
+  const savedBundle=writes.find(x=>x.p==='/api/trial/crf/subjects/2/visit-bundle');
+  assert.equal(savedBundle.body.details[0].payload.neutrophil_percent,25);
+  assert.equal(savedBundle.body.details[0].payload.wbc_per_ul,4000);
+  assert.equal(savedBundle.body.details[0].payload.anc_per_ul,undefined,'Calculated count is derived by server');
+  assert.equal(savedBundle.body.visit.payload.visit_on,'2026-10-08');
   await page.locator('[data-clinical-visit="223"] summary').filter({hasText:'Medication reconciliation'}).click();
   await page.click('[data-med-reconcile="223"]');
   await page.waitForFunction(()=>document.querySelector('[data-med-summary="223"]').textContent.includes('prednisolone'));
@@ -303,6 +321,11 @@ const forms={M_medication:{title:'M. Medication exposure',repeat:'event',supplem
   await page.waitForFunction(()=>$('tw-context-allocation').textContent.includes('concealed'));
   assert.doesNotMatch(await page.textContent('#tw-context-allocation'),/450|900/);
   await page.evaluate(()=>{$('currentRole').textContent='pi';applyRoleUI('pi');});
+  await page.evaluate(async()=>{await tab('inventory');});
+  assert.equal(await page.isVisible('#inventory'),true,'Independent stock workspace');
+  assert.equal(await page.isVisible('#tw-participant-context'),false,'No patient context in stock workspace');
+  assert.equal(await page.locator('#drug #tw-stock-receipt').count(),0,'Receipt is not patient treatment');
+  assert.match(await page.textContent('#tw-stock-summary'),/Available unexpired: 0/);
   await page.evaluate(async()=>{await tab('pcr');});
   await page.selectOption('#tw-context-subject','1');
   await page.waitForFunction(()=>$('tw-collect-id').value==='11');
