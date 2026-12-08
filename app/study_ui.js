@@ -2267,7 +2267,7 @@ function getValue(block,key){return block?.querySelector('[data-bundle-field="'+
 function visitDate(){return getValue(editor.querySelector('[data-bundle-section="Q_visit"]'),'visit_on');}
 function applyBundleRules(block){
  const section=block.dataset.bundleSection, val=k=>getValue(block,k);
- function show(k,visible){const el=block.querySelector('[data-bundle-label="'+k+'"]');if(el)el.hidden=!visible;}
+ function show(k,visible){const el=block.querySelector('[data-bundle-label="'+k+'"]');if(el){el.hidden=!visible;el.classList.toggle('hide',!visible);}}
  let note='';
  if(section==='M_medication'){
   const frequency=val('frequency'),regular=['once_daily','twice_daily','three_times_daily'].includes(frequency),slots=['morning_dose','midday_dose','evening_dose'];
@@ -2288,11 +2288,12 @@ function applyBundleRules(block){
  if(section==='N_laboratory'&&val('wbc_per_ul')!==''&&val('neutrophil_percent')!=='')note='Calculated ANC: '+(Number(val('wbc_per_ul'))*Number(val('neutrophil_percent'))/100).toFixed(2)+' /µL'+(val('anc_per_ul')?' · reported count retained':' · automatically saved');
  block.querySelector('.bundle-calculated').textContent=note;
 }
-function addBundleBlock(section,payload={}){
+function addBundleBlock(section,payload={},existing=null){
  const spec=bundleSchema[section];if(!spec||!crfEditable[section]?.includes($('currentRole').textContent.trim()))return;
  const block=document.createElement('section');block.className='study-card';block.dataset.bundleSection=section;
+ if(existing){block.dataset.existingEntryId=existing.id;block.dataset.expectedRevision=existing.revision;}
  const primary=(primaryKeys[section]||'').split(' ');
- const fields=Object.keys(spec.fields).filter(k=>!['clinical_visit_id','missed_total_mg'].includes(k));
+ const fields=Object.keys(spec.fields).filter(k=>!['clinical_visit_id','missed_total_mg','last_assessed_on'].includes(k));
  const keys=[...primary.filter(k=>fields.includes(k)),...fields.filter(k=>!primary.includes(k))];
  block.innerHTML='<h3>'+txt(visitLabels[section])+'</h3><div class="study-columns bundle-primary"></div><details><summary>Additional source details (optional)</summary><div class="study-columns bundle-extra"></div></details><p class="hint bundle-calculated"></p>';
  for(const key of keys){
@@ -2301,6 +2302,7 @@ function addBundleBlock(section,payload={}){
   if(info.type==='select'){input=document.createElement('select');input.add(new Option('Not documented',''));for(const o of info.choices||[])input.add(new Option(o.replaceAll('_',' '),o));}
   else{input=document.createElement(info.type==='textarea'?'textarea':'input');if(info.type!=='textarea'){input.type=['date','number','integer'].includes(info.type)?(info.type==='date'?'date':'number'):'text';if(input.type==='number')input.step=info.type==='integer'?'1':'any';}if(info.min!==undefined)input.min=info.min;if(info.max!==undefined)input.max=info.max;}
   input.dataset.bundleField=key;input.value=payload[key]??(section!=='Q_visit'&&key===dateKeys[section]?visitDate():'');
+  if(existing&&['episode_start_on','exposure_status'].includes(key))input.disabled=true;
   label.appendChild(input);block.querySelector(primary.includes(key)||info.required?'.bundle-primary':'.bundle-extra').appendChild(label);
  }
  if(section!=='Q_visit'){const button=document.createElement('button');button.type='button';button.className='secondary';button.textContent='Remove unsaved item';button.onclick=()=>{block.remove();markBundleDirty();};block.appendChild(button);}
@@ -2317,7 +2319,9 @@ function collectBundle(){
    payload[key]=['number','integer'].includes(info.type)?Number(el.value):el.value.trim();
   }
   if(section==='D_adherence')payload.visit_on=day;
-  return {section,occurred_on:payload[dateKeys[section]]||day,payload};
+  const item={section,occurred_on:payload[dateKeys[section]]||day,payload};
+  if(block.dataset.existingEntryId){item.existing_entry_id=Number(block.dataset.existingEntryId);item.expected_revision=Number(block.dataset.expectedRevision);item.occurred_on=day;}
+  return item;
  });
  return {request_id:bundle.id,visit:entries[0],details:entries.slice(1)};
 }
@@ -2341,15 +2345,31 @@ async function openIntegratedVisit(){
  if(sid!==participantSubject||activeTab!=='course')return;
  resetBundle();const draft=result.draft?.payload;
  bundle={sid,id:draft?.request_id||crypto.randomUUID(),rev:result.draft?.revision??null,dirty:false};
- editor.innerHTML='<h2>Clinical visit · single entry</h2><p class="hint">Record only relevant source facts; add more results or medication changes within this visit. No prescription is created.</p><div id="tw-bundle-blocks"></div><div id="tw-bundle-regimen"></div><button type="button" id="tw-bundle-regimen-refresh" class="secondary">Review previous medication records</button><div id="tw-bundle-add" class="tw-course-group-actions"></div><p id="tw-bundle-draft-state" class="hint"></p><button type="button" id="tw-bundle-draft" class="secondary">Save draft</button> <button type="button" id="tw-bundle-submit">Save visit</button> <button type="button" id="tw-bundle-close" class="secondary">Close editor</button>';
+ editor.innerHTML='<h2>Clinical visit · single entry</h2><p class="hint">Record only relevant source facts; add more results or medication changes within this visit. No prescription is created.</p><div id="tw-bundle-blocks"></div><div id="tw-bundle-adherence"></div><div id="tw-bundle-regimen"></div><button type="button" id="tw-bundle-regimen-refresh" class="secondary">Review previous medication records</button><div id="tw-bundle-add" class="tw-course-group-actions"></div><p id="tw-bundle-draft-state" class="hint"></p><button type="button" id="tw-bundle-draft" class="secondary">Save draft</button> <button type="button" id="tw-bundle-submit">Save visit</button> <button type="button" id="tw-bundle-close" class="secondary">Close editor</button>';
  addBundleBlock('Q_visit',draft?.visit?.payload||{});
- for(const item of draft?.details||[])addBundleBlock(item.section,item.payload);
+ for(const item of draft?.details||[])addBundleBlock(item.section,item.payload,item.existing_entry_id?{id:item.existing_entry_id,revision:item.expected_revision}:null);
  for(const section of Object.keys(visitLabels).filter(k=>k!=='Q_visit')){
   if(!bundleSchema[section]||!crfEditable[section]?.includes($('currentRole').textContent.trim()))continue;
   const btn=document.createElement('button');btn.type='button';btn.className='secondary';btn.textContent='+ '+visitLabels[section];btn.onclick=()=>{addBundleBlock(section);markBundleDirty();};$('tw-bundle-add').appendChild(btn);
  }
  async function previous(){
   const day=visitDate(),node=$('tw-bundle-regimen');if(!day)return;
+  if(bundleSchema.D_adherence&&crfEditable.D_adherence.includes($('currentRole').textContent.trim())){
+   const adherence=$('tw-bundle-adherence');adherence.textContent='Checking ongoing interruptions…';
+   try{
+    const pending=await api('/api/trial/crf/subjects/'+sid+'/ongoing-adherence?as_of='+encodeURIComponent(day));
+    if(bundle?.sid!==sid||day!==visitDate()||!adherence.isConnected)return;
+    adherence.replaceChildren();
+    for(const row of pending.records||[]){
+     const p=row.payload,card=document.createElement('div');card.className='study-card';card.textContent='Ongoing valganciclovir interruption since '+p.episode_start_on+' · '+(p.deviation_reason||'reason not recorded');
+     const button=document.createElement('button');button.type='button';button.textContent='Update existing episode';button.className='secondary';
+     button.onclick=()=>{
+      if(editor.querySelector('[data-existing-entry-id="'+row.id+'"]'))return;
+      addBundleBlock('D_adherence',p,{id:row.id,revision:row.revision});markBundleDirty();
+     };card.appendChild(button);adherence.appendChild(card);
+    }
+   }catch(e){if(adherence.isConnected)adherence.textContent='Could not retrieve ongoing episodes: '+e.message;}
+  }
   node.textContent='Loading medication history…';
   const result=await api('/api/trial/crf/subjects/'+sid+'/medications-as-of?as_of='+encodeURIComponent(day));
   if(bundle?.sid!==sid||!node.isConnected||day!==visitDate())return;
@@ -2488,7 +2508,7 @@ async function loadClinicalCourse(earlier=false){
   ['O_infection','Add infection'],['H_adverse_event','Add adverse event'],['I_clinical_outcome','Add graft / clinical outcome'],
   ['D_adherence','Add adherence / prophylaxis details'],['E_followup','Link scheduled protocol assessment']];
  const cards=visits.map(visit=>{
-  const children=all.filter(row=>row.payload?.clinical_visit_id===visit.id);
+  const children=all.filter(row=>row.payload?.clinical_visit_id===visit.id||row.payload?._last_assessment_visit_id===visit.id);
   const buttons=linkedForms.filter(([section])=>crfEditable[section]?.includes(role)&&
     schemaResult.status==='fulfilled'&&schemaResult.value.forms[section]).map(([section,label])=>
     '<button type="button" class="secondary" data-visit-id="'+visit.id+'" data-visit-section="'+section+'">'+txt(label)+'</button>').join('');
