@@ -378,6 +378,8 @@ CRF_FORMS["M_medication"]["fields"].update({
     "morning_dose":field("Morning dose (same unit)","number",minimum=0),
     "midday_dose":field("Midday dose (same unit)","number",minimum=0),
     "evening_dose":field("Evening / bedtime dose (same unit)","number",minimum=0),
+    "weekday_one":field("First weekly dosing day","select",choices=["monday","tuesday","wednesday","thursday","friday","saturday","sunday"]),
+    "weekday_two":field("Second weekly dosing day","select",choices=["monday","tuesday","wednesday","thursday","friday","saturday","sunday"]),
 })
 CRF_FORMS["D_adherence"]["fields"].update({
     "exposure_status":field("Actual prophylaxis exposure","select",choices=["taken_as_prescribed","missed","incorrect_dose","not_started","discontinued","completed","unknown"]),
@@ -398,6 +400,15 @@ CRF_FORMS["D_adherence"]["fields"].update({
     "management_plan":field("Management / reassessment plan","textarea"),
     "assessment_source":field("Adherence assessment source","select",choices=["patient_report","pill_count","dispensing_record","clinical_record","multiple","unknown"]),
     "last_assessed_on":field("Last adherence assessment date","date"),
+    "assessment_from_on":field("Adherence assessment period from","date"),
+    "assessment_through_on":field("Adherence assessment period through (inclusive)","date"),
+    "remaining_doses_taken":field("Remaining scheduled doses confirmed taken?","select",choices=YNUNK),
+    "actual_interval_doses":field("Actual doses taken in assessment period","integer",minimum=0),
+    "actual_interval_mg":field("Actual total mg taken in assessment period","number",minimum=0),
+})
+CRF_FORMS["N_laboratory"]["fields"].update({
+    "result_status":field("Investigation status","select",choices=["available","partial","pending","not_done"]),
+    "pending_tests":field("Tests still pending / not done","textarea"),
 })
 CRF_FORMS["Q_visit"]["fields"].update({
     "clinical_status":field("Clinical status","select",choices=["well","symptomatic","not_assessed"]),
@@ -479,6 +490,9 @@ def validate_payload(section:str,payload:dict[str,Any],partial:bool=False)->dict
                 raise ValueError("Record a positive dose, unit, frequency and route")
         if checked.get("drug")=="other" and not checked.get("other_drug"):
             raise ValueError("Name the other medication")
+        if checked.get("frequency")=="twice_weekly" and (checked.get("weekday_one") or checked.get("weekday_two")):
+            if not checked.get("weekday_one") or not checked.get("weekday_two") or checked["weekday_one"]==checked["weekday_two"]:
+                raise ValueError("Record two distinct weekly dosing days")
         if checked.get("frequency")=="other" and not checked.get("timing_details"):
             raise ValueError("Specify the dosing frequency / timing")
     if section=="D_adherence":
@@ -486,6 +500,12 @@ def validate_payload(section:str,payload:dict[str,Any],partial:bool=False)->dict
         end=checked.get("episode_last_affected_on")
         restart=checked.get("restart_on")
         assessment=checked.get("last_assessed_on",checked.get("visit_on"))
+        assessed_from=checked.get("assessment_from_on")
+        assessed_through=checked.get("assessment_through_on")
+        if assessed_from and assessed_through and assessed_through<assessed_from:
+            raise ValueError("Assessment end precedes start")
+        if assessment and any(v and v>assessment for v in (assessed_from,assessed_through)):
+            raise ValueError("Assessment period cannot extend beyond the assessment date")
         if assessment and any(v and v>assessment for v in (start,end,restart)):
             raise ValueError("Exposure dates cannot follow the assessment date")
         if checked.get("last_assessed_on") and checked.get("visit_on") and checked["last_assessed_on"]<checked["visit_on"]:

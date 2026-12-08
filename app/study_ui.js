@@ -2074,7 +2074,7 @@ css.textContent+='@media(max-width:860px){#workspace>#tw-participant-context,#wo
 panel('course','Clinical visits',
  '<p class="hint">Select or create an actual clinical visit. Add medication changes, results and complications to that visit. Scheduled protocol PCR visits remain separate. Blank results remain unknown.</p>'+
  '<div id="tw-integrated-visit" class="study-card hide"></div><div id="tw-course-actions"></div>'+btn('Refresh clinical timeline','tw-course-refresh')+
- '<div id="tw-course-records"></div>'+btn('Load earlier records','tw-course-more')+
+ '<details id="tw-clinical-insights" class="study-card hide"><summary>Longitudinal exposure &amp; clinical trends</summary><div id="tw-insights-content"></div><button type="button" class="secondary" id="tw-insights-refresh">Refresh insights</button></details><div id="tw-course-records"></div>'+btn('Load earlier records','tw-course-more')+
  '<div id="tw-course-status" class="status hide"></div>');
 perms.course=['pi','consultant','scientist','nurse','pg','pharmacy','monitor','microbiology','technician'];
 const contextRoleUI=applyRoleUI;
@@ -2102,7 +2102,7 @@ function requireProcedureSubject(kind){
   throw Error('Reload procedures for the selected enrolled participant before saving');
 }
 function clearParticipant(){
- resetBundle();
+ resetBundle();resetInsights();
  participantRequest++;participantSubject=null;participantContext=null;timelineCursor=null;
  selected=null;
  for(const id of ['tw-screen-date','tw-consent-date','tw-icf','tw-pis','tw-consent-obtained','tw-initials','tw-screen-age','tw-sex','tw-ratg','tw-digg','tw-rigg','tw-donor','tw-relationship','tw-consent-language','tw-consent-ref','tw-screening-notes','tw-enroll-date','tw-anchor-date'])if($(id)){$(id).value='';$(id).disabled=false;}
@@ -2119,7 +2119,7 @@ function clearParticipant(){
 function renderParticipant(context){
  const changed=context.patient_id!==participantContext?.patient_id;
  if(changed){
-  resetBundle();resetPCRControls();resetDrugControls();
+  resetBundle();resetInsights();resetPCRControls();resetDrugControls();
   for(const id of ['tw-screen-date','tw-consent-date','tw-icf','tw-pis','tw-consent-obtained','tw-initials','tw-screen-age','tw-sex','tw-ratg','tw-anchor-date','tw-digg','tw-rigg','tw-donor','tw-relationship','tw-consent-language','tw-consent-ref','tw-screening-notes','tw-enroll-date'])$(id).value='';
   for(const id of ['tw-pi-consent','tw-consent-confirmed'])$(id).checked=false;
   for(const id of ['tw-collected','tw-accession','tw-reported','tw-assay','tw-result-kind','tw-viral-load','tw-loq','tw-qc','tw-result-reason','tw-review-reason','tw-rx-date','tw-issue-date','tw-return-date'])$(id).value='';
@@ -2254,14 +2254,15 @@ const visitLabels={Q_visit:'Clinical assessment',N_laboratory:'Laboratory result
 const dateKeys={Q_visit:'visit_on',N_laboratory:'sample_on',M_medication:'start_on',D_adherence:'visit_on',E_followup:'actual_visit_on',O_infection:'onset_on',H_adverse_event:'onset_on',I_clinical_outcome:'outcome_on'};
 const primaryKeys={
  Q_visit:'visit_on visit_type scheduled_month clinical_status weight_kg blood_pressure temperature_c clinical_context medication_reconciliation interval_events_status management_plan followup_plan source_reference',
- N_laboratory:'sample_on context creatinine_mg_dl hemoglobin_g_dl wbc_per_ul neutrophil_percent anc_per_ul platelets_per_ul tacrolimus_trough_ng_ml mycophenolic_acid_trough_mg_l alt_u_l ast_u_l cg_crcl_ml_min source_reference',
- M_medication:'drug other_drug start_on record_type indication frequency dose_unit morning_dose midday_dose evening_dose dose_per_administration timing_details route reason_for_change source_reference',
- D_adherence:'exposure_status episode_start_on episode_last_affected_on miss_pattern prescribed_dose_mg prescribed_frequency actual_dose_mg actual_frequency missed_doses deviation_reason interruption_reason initiated_by restart_status restart_on restart_dose_mg restart_frequency management_plan assessment_source source_reference',
+ N_laboratory:'sample_on context result_status pending_tests weight_kg dialysis creatinine_mg_dl hemoglobin_g_dl wbc_per_ul neutrophil_percent anc_per_ul platelets_per_ul tacrolimus_trough_ng_ml mycophenolic_acid_trough_mg_l alt_u_l ast_u_l cg_crcl_ml_min source_reference',
+ M_medication:'drug other_drug start_on end_on record_type indication frequency weekday_one weekday_two dose_unit morning_dose midday_dose evening_dose dose_per_administration timing_details route reason_for_change source_reference',
+ D_adherence:'exposure_status assessment_from_on assessment_through_on episode_start_on episode_last_affected_on miss_pattern prescribed_dose_mg prescribed_frequency actual_dose_mg actual_frequency actual_interval_doses actual_interval_mg missed_doses remaining_doses_taken deviation_reason interruption_reason initiated_by restart_status restart_on restart_dose_mg restart_frequency management_plan assessment_source source_reference',
  E_followup:'scheduled_month actual_visit_on pcr_specimen_code contact_notes',
  O_infection:'onset_on infection_category syndrome certainty source_reference',
  H_adverse_event:'onset_on ae_term serious grade relatedness action_on_study_drug treatment outcome iec_reported source_reference',
  I_clinical_outcome:'outcome_on biopsy_proven_rejection rejection_treatment graft_loss graft_status hospitalizations death'
 };
+function resetInsights(){const panel=$('tw-clinical-insights');if(panel){panel.classList.add('hide');$('tw-insights-content').replaceChildren();panel.open=false;}}
 function resetBundle(){clearTimeout(bundleTimer);bundle=null;bundleBusy=false;editor.inert=false;editor.replaceChildren();editor.classList.add('hide');}
 function getValue(block,key){return block?.querySelector('[data-bundle-field="'+key+'"]')?.value||'';}
 function visitDate(){return getValue(editor.querySelector('[data-bundle-section="Q_visit"]'),'visit_on');}
@@ -2273,6 +2274,7 @@ function applyBundleRules(block){
   const frequency=val('frequency'),regular=['once_daily','twice_daily','three_times_daily'].includes(frequency),slots=['morning_dose','midday_dose','evening_dose'];
   const active=!['withheld','discontinued'].includes(val('record_type')),hasSlots=slots.some(k=>val(k)!=='');
   show('other_drug',val('drug')==='other');
+  show('weekday_one',active&&frequency==='twice_weekly');show('weekday_two',active&&frequency==='twice_weekly');
   for(const k of slots)show(k,active&&regular&&(!val('dose_per_administration')||hasSlots));
   show('dose_per_administration',active&&(!regular||!hasSlots));
   if(regular&&hasSlots)note='Daily total: '+slots.reduce((n,k)=>n+Number(val(k)),0)+' '+val('dose_unit');
@@ -2281,11 +2283,14 @@ function applyBundleRules(block){
   show('visit_on',false);
   const status=val('exposure_status'),affected=['missed','incorrect_dose','not_started','discontinued'].includes(status);
   for(const k of ['episode_start_on','episode_last_affected_on','prescribed_dose_mg','prescribed_frequency','deviation_reason','interruption_reason','initiated_by','restart_status','management_plan'])show(k,affected);
-  for(const k of ['miss_pattern','missed_doses'])show(k,status==='missed');
+  for(const k of ['miss_pattern','missed_doses','remaining_doses_taken'])show(k,status==='missed');
+  for(const k of ['assessment_from_on','assessment_through_on'])show(k,['taken_as_prescribed','incorrect_dose'].includes(status));
+  for(const k of ['actual_interval_doses','actual_interval_mg'])show(k,status==='incorrect_dose');
   for(const k of ['actual_dose_mg','actual_frequency'])show(k,status==='incorrect_dose');
   for(const k of ['restart_on','restart_dose_mg','restart_frequency'])show(k,affected&&val('restart_status')==='restarted');
   if(status==='missed'&&val('missed_doses')!==''&&val('prescribed_dose_mg')!=='')note='Missed total: '+Number(val('missed_doses'))*Number(val('prescribed_dose_mg'))+' mg';
  }
+ if(section==='N_laboratory')show('pending_tests',['pending','partial','not_done'].includes(val('result_status')));
  if(section==='N_laboratory'&&val('wbc_per_ul')!==''&&val('neutrophil_percent')!=='')note='Calculated ANC: '+(Number(val('wbc_per_ul'))*Number(val('neutrophil_percent'))/100).toFixed(2)+' /µL'+(val('anc_per_ul')?' · reported count retained':' · automatically saved');
  block.querySelector('.bundle-calculated').textContent=note;
 }
@@ -2324,8 +2329,29 @@ function addBundleBlock(section,payload={},existing=null){
   if(!payload.pcr_specimen_code)void task('tw-course-status',linkSpecimen);
  }
  if(section==='N_laboratory'){
-  const button=document.createElement('button');button.type='button';button.className='secondary';button.textContent='Review renal-adjusted dose';
-  button.onclick=()=>{void task('tw-course-status',async()=>{await saveBundleDraft();await tab('dose');});};block.appendChild(button);
+  const details=document.createElement('details');details.className='study-card';
+  details.innerHTML='<summary>Renal-adjusted dose preview (advisory)</summary><p class="hint">Uses this sample’s creatinine and renal-assessment weight. Confirm current age, sex, stable creatinine and weight convention. Never creates an order.</p><div class="study-columns"><label>Current age (years)<input data-renal-age type="number" min="18" max="120"></label><label>Sex for Cockcroft–Gault<select data-renal-sex><option value="">Confirm…</option><option value="male">Male</option><option value="female">Female</option></select></label></div><label><input type="checkbox" data-renal-stable> Creatinine stable</label><label><input type="checkbox" data-renal-weight> Weight convention verified</label><button type="button" class="secondary" data-renal-preview>Calculate CrCl and review dose</button><p data-renal-result role="status"></p>';
+  const meta=participantContext?.screening?.metadata||{};
+  const age=details.querySelector('[data-renal-age]'),sex=details.querySelector('[data-renal-sex]');
+  if(meta.age_at_transplant>=18)age.value=meta.age_at_transplant;
+  if(['male','female'].includes(meta.sex_at_birth))sex.value=meta.sex_at_birth;
+  const resultNode=details.querySelector('[data-renal-result]');
+  let revision=0;
+  const invalidate=()=>{revision++;resultNode.textContent='';};
+  block.addEventListener('input',invalidate);block.addEventListener('change',invalidate);
+  details.querySelector('[data-renal-preview]').onclick=()=>{void task('tw-course-status',async()=>{
+   const sid=bundle?.sid,day=getValue(block,'sample_on'),weight=getValue(block,'weight_kg'),creatinine=getValue(block,'creatinine_mg_dl');
+   const dialysis=getValue(block,'dialysis');
+   if(!sid||!day||!weight||!creatinine||!age.value||!sex.value||!dialysis)throw Error('Enter sample date, renal-assessment weight, creatinine, current age, sex and dialysis status.');
+   const version=++revision;
+   resultNode.textContent='Calculating…';
+   const data={sample_on:day,age:Number(age.value),weight_kg:Number(weight),creatinine_mg_dl:Number(creatinine),sex_for_cg:sex.value,dialysis,
+    stable_creatinine_confirmed:details.querySelector('[data-renal-stable]').checked,weight_convention_confirmed:details.querySelector('[data-renal-weight]').checked};
+   const result=await api('/api/trial/crf/subjects/'+sid+'/visit-dose-preview',{method:'POST',body:JSON.stringify(data)});
+   if(bundle?.sid!==sid||!block.isConnected||version!==revision)return;
+   resultNode.textContent=result.available?'CrCl '+result.crcl_ml_min+' mL/min'+(result.suggested_regimen?' · Protocol preview: '+result.suggested_regimen:'')+' · '+(result.warning||'Requires clinician confirmation.'):(result.warning||'Manual review required.');
+  });};
+  block.appendChild(details);
  }
 }
 function collectBundle(){
@@ -2400,10 +2426,17 @@ async function openIntegratedVisit(){
   for(const row of result.records||[]){
    const p=row.payload,div=document.createElement('div'),slots=['morning_dose','midday_dose','evening_dose'];
    const dose=slots.some(k=>p[k]!==undefined)?slots.map(k=>p[k]??'—').join(' / '):p.dose_per_administration;
-   div.className='study-card';div.textContent=[p.other_drug||p.drug,dose,p.dose_unit,p.frequency,p.record_type,row.occurred_on,row.same_day_ambiguity?'Same-day ambiguity':'',row.recorded_end_before_visit?'Ended before visit':''].filter(v=>v!==undefined&&v!=='').join(' · ');
+   div.className='study-card';div.textContent=[p.other_drug||p.drug,dose,p.dose_unit,p.frequency,(row.medication_status||p.record_type||'').replaceAll('_',' '),row.occurred_on,row.same_day_ambiguity?'Same-day ambiguity':'',row.recorded_end_before_visit?'Ended before visit':''].filter(v=>v!==undefined&&v!=='').join(' · ');
+   const prior=row.prior_prescription?.payload;
+   if(prior&&['withheld','discontinued','ended'].includes(row.medication_status)){
+    const note=document.createElement('p');note.className='hint';note.textContent='Prior prescription: '+[slots.some(k=>prior[k]!==undefined)?slots.map(k=>prior[k]??'—').join(' / '):prior.dose_per_administration,prior.dose_unit,prior.frequency,row.prior_prescription.occurred_on].filter(v=>v!==undefined).join(' · ')+' (historical only)';div.appendChild(note);
+   }
    if(bundleSchema.M_medication&&crfEditable.M_medication.includes($('currentRole').textContent.trim())){
-    const change=document.createElement('button');change.type='button';change.className='secondary';change.textContent='Record dose change';change.onclick=()=>{
-     const copy={};for(const key of ['drug','other_drug','indication','frequency','dose_unit','morning_dose','midday_dose','evening_dose','dose_per_administration','timing_details','route'])if(p[key]!==undefined)copy[key]=p[key];
+    const change=document.createElement('button');change.type='button';change.className='secondary';change.textContent='Record new prescription / dose change';change.onclick=()=>{
+     const copy={};for(const key of ['drug','other_drug','indication'])if(p[key]!==undefined)copy[key]=p[key];
+     if(row.medication_status==='documented_prescription'||(!row.medication_status&&p.record_type==='prescribed'&&!row.recorded_end_before_visit&&!row.same_day_ambiguity)){
+      for(const key of ['frequency','dose_unit','morning_dose','midday_dose','evening_dose','dose_per_administration','weekday_one','weekday_two','timing_details','route'])if(p[key]!==undefined)copy[key]=p[key];
+     }
      copy.start_on=visitDate();copy.record_type='prescribed';addBundleBlock('M_medication',copy);markBundleDirty();
     };div.appendChild(change);
    }
@@ -2455,13 +2488,57 @@ function clinicalReadableSource(value,depth=0){
    failure as evidence that no clinical records exist. */
 let clinicalCourseRequest=0;
 const courseEntryIndex=new Map();
+
+let insightsRequest=0;
+function formatMetric(value){return value===null||value===undefined?'Unknown':Number(value).toLocaleString('en-IN',{maximumFractionDigits:3});}
+function renderTrend(series){
+ const all=series.points||[],pts=all.filter(p=>Number.isFinite(p.value)&&Number.isFinite(Date.parse(p.on)));
+ if(!all.length)return '';
+ let graph='';
+ if(pts.length){
+  const ts=pts.map(p=>Date.parse(p.on)),minT=Math.min(...ts),maxT=Math.max(...ts);
+  const values=pts.map(p=>p.value),low=Math.min(...values),high=Math.max(...values),range=high-low||Math.max(high*0.1,1);
+  const lo=Math.max(0,low-range*0.12),hi=high+range*0.12;
+  const x=p=>45+(maxT===minT?125:250*(Date.parse(p.on)-minT)/(maxT-minT));
+  const y=p=>102-82*(p.value-lo)/(hi-lo);
+  graph='<svg role="img" aria-label="'+txt(series.label+' over sample dates')+'" viewBox="0 0 320 140" style="width:100%;max-width:420px;height:auto" xmlns="http://www.w3.org/2000/svg">'+
+   '<path d="M45 16V102H295" fill="none" stroke="currentColor" opacity=".45"/>'+
+   '<text x="2" y="18" font-size="9" fill="currentColor">'+txt(formatMetric(hi))+'</text><text x="2" y="104" font-size="9" fill="currentColor">'+txt(formatMetric(lo))+'</text>'+
+   pts.map(p=>'<circle cx="'+x(p).toFixed(2)+'" cy="'+y(p).toFixed(2)+'" r="3.5" fill="#2878ad"><title>'+txt(p.on+' · '+formatMetric(p.value)+' '+series.unit)+'</title></circle>').join('')+
+   '<text x="45" y="124" font-size="9" fill="currentColor">'+txt(new Date(minT).toISOString().slice(0,10))+'</text><text x="295" y="124" text-anchor="end" font-size="9" fill="currentColor">'+txt(new Date(maxT).toISOString().slice(0,10))+'</text></svg>';
+ }
+ const latest=all[all.length-1];
+ return '<section class="study-card"><h4>'+txt(series.label)+'</h4><p>Latest: '+txt(latest.value==null?(latest.result_kind||'not quantified').replaceAll('_',' '):formatMetric(latest.value)+' '+series.unit)+' · '+txt(latest.on)+'</p>'+graph+
+ '<details><summary>All '+all.length+' dated results</summary><div style="overflow:auto"><table><thead><tr><th>Date</th><th>Result</th></tr></thead><tbody>'+all.slice().reverse().map(p=>'<tr><td>'+txt(p.on)+'</td><td>'+txt(p.value==null?(p.result_kind||'not quantified').replaceAll('_',' '):formatMetric(p.value)+' '+series.unit)+'</td></tr>').join('')+'</tbody></table></div></details></section>';
+}
+async function loadClinicalInsights(){
+ const sid=participantSubject,request=++insightsRequest,node=$('tw-insights-content'),panel=$('tw-clinical-insights');
+ if(!sid||!crfEditable.Q_visit.includes($('currentRole').textContent.trim())){resetInsights();return;}
+ panel.classList.remove('hide');node.textContent='Loading longitudinal records…';
+ try{
+  const r=await api('/api/trial/crf/subjects/'+sid+'/clinical-insights');
+  if(request!==insightsRequest||sid!==participantSubject)return;
+  const e=r.exposure;
+  let summary=e?'<h3>Valganciclovir exposure</h3><p class="hint">'+txt(e.note)+'</p>':'';
+  if(e?.available){
+   const rows=[['Documented prescribed doses',e.documented_prescribed_doses],['Documented prescribed mg',e.documented_prescribed_mg],['Documented missed doses (reconciled intervals)',e.documented_missed_doses],['Documented missed mg',e.documented_missed_mg],['Assessed actual doses',e.assessed_actual_doses],['Assessed actual mg',e.assessed_actual_mg],['Evaluable adherence doses taken / scheduled',e.adherence_evaluable_prescribed_doses?e.adherence_evaluable_taken_doses+'/'+e.adherence_evaluable_prescribed_doses:null],['Adherence in evaluable intervals (%)',e.assessed_dose_adherence_percent],['Cumulative actual mg (complete coverage only)',e.cumulative_actual_mg]];
+   summary+='<p>'+txt(e.first_documented_on)+' to '+txt(e.period_end_on||e.as_of)+(e.course_status==='documented_stop_or_transition'?' (documented stop / treatment transition)':'')+' · '+txt(e.assessed_days)+' of '+txt(e.calendar_days)+' days assessed · '+txt(e.unknown_schedule_days)+' days without reconstructible prescription</p><table><tbody>'+rows.map(([k,v])=>'<tr><td>'+txt(k)+'</td><td>'+txt(typeof v==='string'?v:formatMetric(v))+'</td></tr>').join('')+'</tbody></table>'+
+    (e.warnings?.length?'<ul>'+e.warnings.map(w=>'<li>'+txt(w)+'</li>').join('')+'</ul>':'');
+  }
+  const series=Object.values(r.trends||{}).map(renderTrend).filter(Boolean);
+  node.innerHTML=summary+'<h3>Clinical trends</h3><p class="hint">Submitted laboratory records; not all are independently source-verified. CMV PCR includes verified results only. Nonquantified PCR results are not plotted as zero. Same-day samples remain separate.</p>'+(series.length?'<div class="study-columns">'+series.join('')+'</div>':'<p>No dated numeric results documented.</p>');
+ }catch(e){if(request===insightsRequest&&sid===participantSubject)node.textContent='Could not load clinical insights: '+e.message;}
+}
+$('tw-insights-refresh').onclick=()=>{void loadClinicalInsights();};
+$('tw-clinical-insights').addEventListener('toggle',()=>{if($('tw-clinical-insights').open)void loadClinicalInsights();});
+
 async function loadClinicalCourse(earlier=false){
  const target=$('tw-course-records'),status=$('tw-course-status');
  const sid=participantSubject,request=++clinicalCourseRequest;
- if(!sid){resetBundle();$('tw-course-actions').replaceChildren();target.textContent='Choose a participant above.';
+ if(!sid){resetBundle();resetInsights();$('tw-course-actions').replaceChildren();target.textContent='Choose a participant above.';
   $('tw-course-more').classList.add('hide');return;}
  const history=earlier?target.innerHTML:'';
- if(!earlier)target.innerHTML='<p class="hint">Loading clinical records…</p>';
+ if(!earlier){target.innerHTML='<p class="hint">Loading clinical records…</p>';if(crfEditable.Q_visit.includes($('currentRole').textContent.trim())){$('tw-clinical-insights').classList.remove('hide');if($('tw-clinical-insights').open)void loadClinicalInsights();}else resetInsights();}
  status.classList.add('hide');
  const suffix=earlier&&timelineCursor?'?before_on='+encodeURIComponent(timelineCursor.before_on)+
   '&before_id='+timelineCursor.before_id:'';
