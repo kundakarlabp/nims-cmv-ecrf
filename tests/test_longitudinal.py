@@ -143,7 +143,7 @@ def test_individual_medication_doses_and_adherence_episode():
         validate_payload("D_adherence", dict(adherence, restart_on="2026-10-03"))
 
 
-def test_integrated_visit_atomic_and_retry_safe(fresh_db):
+def test_integrated_visit_atomic_and_retry_safe(fresh_db, monkeypatch):
     from fastapi.testclient import TestClient
     from test_foundation import auth, setup_synthetic_trial
     with TestClient(app) as admin:
@@ -185,3 +185,34 @@ def test_integrated_visit_atomic_and_retry_safe(fresh_db):
         assert result["payload"]["anc_per_ul"]==2000
         assert result["payload"]["clinical_visit_id"]==saved.json()["entry_id"]
         assert pi.post(base+"/visit-bundle",headers=h,json=dict(data,details=[])).status_code==409
+
+        insights=pi.get(base+"/clinical-insights?as_of=2026-10-08")
+        assert insights.status_code==200,insights.text
+        assert insights.json()["trends"]["anc_per_ul"]["points"][0]["value"]==2000
+        assert insights.json()["exposure"]["available"] is False
+        dose_data={"sample_on":"2026-10-08","age":50,"weight_kg":60,
+                   "creatinine_mg_dl":1.0,"sex_for_cg":"male","dialysis":"no",
+                   "stable_creatinine_confirmed":True,"weight_convention_confirmed":True}
+        dose=pi.post(base+"/visit-dose-preview",headers=h,json=dose_data)
+        assert dose.status_code==200,dose.text
+        assert dose.json()["crcl_ml_min"]==75
+        assert "suggested_regimen" not in dose.json()
+        from app import randomization
+        monkeypatch.setattr(randomization,"read_allocation",lambda *args:{"assigned_arm_mg":"450"})
+        dose=pi.post(base+"/visit-dose-preview",headers=h,json=dose_data)
+        assert dose.status_code==200,dose.text
+        assert "450 mg" in dose.json()["suggested_regimen"]
+        unstable=pi.post(base+"/visit-dose-preview",headers=h,json=dict(dose_data,stable_creatinine_confirmed=False))
+        assert unstable.json()["available"] is False
+        pending_lab={"section":"N_laboratory","occurred_on":"2026-10-09",
+             "payload":{"sample_on":"2026-10-09","context":"unscheduled","source_reference":"TEST-PENDING",
+                        "anc_per_ul":900,"result_status":"partial","pending_tests":"Repeat CBC"}}
+        assert pi.post(base+"/entries",headers=h,json=pending_lab).status_code==200
+        adherence={"section":"D_adherence","occurred_on":"2026-10-09",
+             "payload":{"visit_on":"2026-10-09","exposure_status":"missed",
+                        "episode_start_on":"2026-10-09","deviation_reason":"neutropenia","restart_status":"ongoing"}}
+        assert pi.post(base+"/entries",headers=h,json=adherence).status_code==200
+        worklist=pi.get("/api/trial/action-worklist?limit=200")
+        assert worklist.status_code==200,worklist.text
+        categories={a["category"] for a in worklist.json()["actions"] if a["subject_id"]==sid}
+        assert {"Valganciclovir interruption","Laboratory safety review","Investigation pending","Follow-up documentation due"}<=categories
