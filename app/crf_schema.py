@@ -459,7 +459,7 @@ def validate_payload(section:str,payload:dict[str,Any],partial:bool=False)->dict
                 "anc_per_ul" not in checked or checked.get("anc_basis")=="calculated"):
             checked["anc_per_ul"]=round(checked["wbc_per_ul"]*checked["neutrophil_percent"]/100,2)
             checked["anc_basis"]="calculated"
-        elif "anc_per_ul" in checked:
+        elif "anc_per_ul" in checked and "neutrophil_percent" in checked:
             checked.setdefault("anc_basis","reported")
         if checked.get("anc_basis")=="calculated" and not partial and not {"neutrophil_percent","wbc_per_ul"}.issubset(checked):
             raise ValueError("Calculated ANC requires WBC and neutrophil percentage")
