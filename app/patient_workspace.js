@@ -116,7 +116,7 @@ body>header.tw-app-header{display:grid;grid-template-columns:minmax(205px,1fr) m
 #tw-patient-subnav.hide,#tw-patient-banner.hide,#tw-participant-context.hide{display:none!important}
 #study>h2{font-size:20px;letter-spacing:-.4px;margin:0 0 6px}
 #study>.hint{margin:0 0 10px}
-#study #tw-progress-track{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:6px;
+#study #tw-progress-track{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:6px;
  padding:6px 0 13px;border-bottom:1px solid #e4eaf2;margin-bottom:12px}
 #tw-progress-track button{display:flex;align-items:center;justify-content:center;gap:8px;
  border:0;background:transparent;color:#5a6f8b;padding:8px 3px;margin:0;min-height:40px;
@@ -408,7 +408,7 @@ root.insertBefore(subnav,context);
 const study=document.getElementById('study'),columns=study.querySelector('.study-columns');
 const randomCard=document.getElementById('tw-inline-rand-panel');
 columns.appendChild(randomCard);
-const headings=['Screening / consent','Eligibility','Confirm enrollment','Randomization'];
+const headings=['Screening','Clinical eligibility','Informed consent','Confirm enrollment','Randomization'];
 const steps=[];
 for(const [index,card] of [...columns.children].entries()){
  const detail=document.createElement('details');detail.className='tw-progress-stage';
@@ -431,7 +431,7 @@ const screeningCard=steps[0].querySelector('.study-card');
 const screeningSave=document.getElementById('tw-screen-save');
 screeningCard.insertBefore(moreScreening,screeningSave);
 const screenHint=document.createElement('p');screenHint.className='hint';
-screenHint.textContent='Save every screened patient first, even if CMV status, consent or other details are pending. Return to record consent after reviewing clinical eligibility. No allocation is made at screening.';
+screenHint.textContent='Save screening without requiring consent. Complete clinical eligibility, then record signed informed consent before enrollment.';
 screeningCard.prepend(screenHint);
 for(const id of ['tw-pis','tw-consent-language','tw-consent-obtained','tw-initials',
                  'tw-screen-age','tw-sex','tw-relationship']){
@@ -466,7 +466,7 @@ for(const [id,route,label] of [['tw-mark-ineligible','mark-ineligible','document
   notify('tw-status','Screening disposition saved.');
  });};
 }
-const enrollmentCard=steps[2].querySelector('.study-card');
+const enrollmentCard=steps[3].querySelector('.study-card');
 const enrollmentNotice=document.createElement('div');
 enrollmentNotice.id='tw-enrollment-readiness';enrollmentNotice.className='status';
 enrollmentNotice.setAttribute('role','status');
@@ -498,9 +498,9 @@ document.getElementById('course').insertAdjacentElement('afterbegin',courseShort
 // status is read from existing persisted records; buttons never save automatically.
 const progressTrack=document.createElement('nav');
 progressTrack.id='tw-progress-track';progressTrack.setAttribute('aria-label','Start trial stages');
-const progressLabels=['Screening','Eligibility','Enroll','Randomize'];
+const progressLabels=['Screen','Eligibility','Consent','Enroll','Randomize'];
 const progressButtons=[];
-for(let i=0;i<4;i++){
+for(let i=0;i<5;i++){
  const b=document.createElement('button');b.type='button';b.id='tw-track-'+(i+1);
  b.innerHTML='<span>'+(i+1)+'</span><span>'+progressLabels[i]+'</span>';
  b.onclick=()=>{steps.forEach((step,j)=>{step.open=j===i;});};
@@ -528,7 +528,7 @@ completedTrial.innerHTML='<div class="tw-completed-badge">Trial initiated</div>'
 const historicalTrial=document.createElement('details');
 historicalTrial.id='tw-trial-history';historicalTrial.open=true;
 historicalTrial.classList.add('tw-in-progress');
-historicalTrial.innerHTML='<summary>Screening, eligibility, enrollment and randomization history</summary>';
+historicalTrial.innerHTML='<summary>Screening, eligibility, consent, enrollment and randomization history</summary>';
 study.insertBefore(completedTrial,progressTrack);
 study.insertBefore(historicalTrial,progressTrack);
 historicalTrial.append(progressTrack,trialLayout,after);
@@ -865,7 +865,7 @@ async function updateWorkflow(){
   const key=(s?.id||'none')+':'+s?.status+':'+eligible+':'+randomized+':'+timingApprovalNeeded+':'+activeException;
   if(lastPatient!==id||lastKey!==key){
    let next=status.findIndex(x=>!x.complete&&!x.blocked);
-   if(next<0)next=3;
+   if(next<0)next=4;
    steps.forEach((step,i)=>{step.open=i===next;});
    lastPatient=id;lastKey=key;
   }
