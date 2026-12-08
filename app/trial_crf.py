@@ -343,6 +343,75 @@ def submit_crf(subject_id:int,data:CRFSubmitIn,
     return {"entry_id":row.id,"revision":row.revision,"occurrence_key":key,
             "review_status":"pending"}
 
+class VisitBundleIn(BaseModel):
+    request_id:str=Field(min_length=16,max_length=64,pattern=r"^[a-zA-Z0-9-]+$")
+    visit:CRFSubmitIn
+    details:list[CRFSubmitIn]=Field(default_factory=list,max_length=40)
+
+@router.post("/subjects/{subject_id}/visit-bundle")
+def submit_visit_bundle(subject_id:int,data:VisitBundleIn,
+                        u:AuthContext=Depends(current),s:Session=Depends(db)):
+    """One atomic clinical encounter, retaining the existing structured CRF entries."""
+    allow_write(u,"Q_visit")
+    subject=find_subject(s,subject_id)
+    if not subject.enrolled_on:raise HTTPException(409,"Screening not enrolled")
+    if data.visit.section!="Q_visit":raise HTTPException(422,"Clinical visit required")
+    permitted={"M_medication","N_laboratory","O_infection","D_adherence","E_followup","H_adverse_event","I_clinical_outcome"}
+    # Enforce section-level permissions even when submitted together.
+    for detail in data.details:
+        if detail.section not in permitted:raise HTTPException(422,"Unsupported linked section")
+        allow_write(u,detail.section)
+        if "clinical_visit_id" in detail.payload:raise HTTPException(422,"Visit link is assigned by the server")
+    key="VISIT-"+data.request_id
+    existing=s.scalar(select(TrialCRFEntry).where(
+        TrialCRFEntry.subject_id==subject.id,TrialCRFEntry.section=="Q_visit",
+        TrialCRFEntry.occurrence_key==key))
+    if existing:
+        return {"entry_id":existing.id,"revision":existing.revision,"already_submitted":True}
+    def add_record(item,occurrence,visit_id=None):
+        enforce_record_date(subject,item.occurred_on,item.section)
+        payload=dict(item.payload)
+        if visit_id is not None:payload["clinical_visit_id"]=visit_id
+        checked=validate_crf(item.section,payload)
+        enforce_source_date(item.section,checked,item.occurred_on)
+        checked=enrich_from_sources(s,subject,item.section,checked)
+        if len(str(checked))>25000:raise HTTPException(413,"Form exceeds allowed size")
+        row=TrialCRFEntry(subject_id=subject.id,section=item.section,
+            occurrence_key=occurrence or occurrence_for(item.section,checked),
+            occurred_on=item.occurred_on,payload=checked,created_by=u.user_id,updated_by=u.user_id)
+        s.add(row)
+        s.flush()
+        audit(s,u,"crf_submit","trial_crf",str(row.id),subject.patient_id,None,
+              as_dict(row),"Integrated clinical visit; source review pending")
+        return row
+    try:
+        visit=add_record(data.visit,key)
+        for detail in data.details:add_record(detail,None,visit.id)
+        s.commit()
+    except IntegrityError:
+        s.rollback()
+        raise HTTPException(409,"Duplicate visit or protocol assessment; reload existing records")
+    except Exception:
+        s.rollback()
+        raise
+    return {"entry_id":visit.id,"revision":visit.revision,"review_status":"pending"}
+
+@router.get("/subjects/{subject_id}/medications-as-of")
+def medications_as_of(subject_id:int,as_of:date,
+                       u:AuthContext=Depends(current),s:Session=Depends(db)):
+    allow_read(u,"Q_visit")
+    allow_read(u,"M_medication")
+    subject=find_subject(s,subject_id)
+    rows=s.scalars(select(TrialCRFEntry).where(
+        TrialCRFEntry.subject_id==subject.id,TrialCRFEntry.section=="M_medication",
+        TrialCRFEntry.occurred_on<=as_of
+    ).order_by(TrialCRFEntry.occurred_on.desc(),TrialCRFEntry.id.desc())).all()
+    from types import SimpleNamespace
+    return {"records":[dict(visible_entry(row,review_state(s,row)),
+                       recorded_end_before_visit=ended,same_day_ambiguity=ambiguous)
+                  for row,ended,ambiguous in medication_reconciliation_rows(rows,SimpleNamespace(occurred_on=as_of))],
+            "note":"Previous documented regimen; verify actual use before confirming."}
+
 class CRFEditIn(BaseModel):
     expected_revision:int=Field(ge=1)
     occurred_on:date
