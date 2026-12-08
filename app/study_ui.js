@@ -398,6 +398,18 @@ async function selectEnrollmentPatient(){
  $('tw-checklist-subject').value=subject?String(subject.id):'';
  if(participantContext?.patient_id===selected&&participantContext.transplant_on)$('tw-anchor-date').value=participantContext.transplant_on;
  await loadEligibilityReview();
+ updateConsentPanel();
+}
+function updateConsentPanel(){
+ const sid=n('tw-checklist-subject'),subject=studySubjects.find(x=>x.id===sid&&x.patient_id===selected);
+ const review=window.cmvSavedEligibility?.sid===sid?window.cmvSavedEligibility.assessment:null;
+ const recorded=Boolean(subject?.consent_recorded);
+ $('tw-consent-save').disabled=!subject||subject.status!=='screened'||recorded||!review||window.cmvEligibilityDirty;
+ $('tw-decline-consent').disabled=!subject||subject.status!=='screened'||recorded;
+ $('tw-consent-status').textContent=!subject?'Screen a patient first.':
+  recorded?'Signed consent already recorded; source preserved.':
+  !review?'Save clinical eligibility before consent.':
+  'Clinical eligibility saved. Record signed consent before enrollment.';
 }
 $('tw-patient').onchange=()=>{void task('tw-status',async()=>{
  const id=value('tw-patient');
@@ -610,6 +622,28 @@ $('tw-screening-correct-save').onclick=()=>{void task('tw-status',async()=>{
  await loadSubjects();await selectParticipantSubject(subject.id);await selectEnrollmentPatient();
  notify('tw-status','CMV IgG correction recorded in audit history. Revalidate all eligibility criteria before enrollment.');
  openStudyStage(2);
+ window.dispatchEvent(new Event('cmv:workflow-updated'));
+});};
+$('tw-consent-save').onclick=()=>{void task('tw-consent-status',async()=>{
+ const id=n('tw-checklist-subject'),subject=studySubjects.find(x=>x.id===id&&x.patient_id===selected);
+ if(!subject||subject.status!=='screened')throw Error('Select an active screened participant');
+ if(window.cmvEligibilityDirty||!window.cmvSavedEligibility?.assessment||window.cmvSavedEligibility.sid!==id)
+  throw Error('Complete and save the clinical eligibility review first');
+ if(!value('tw-consent-date')||!value('tw-icf'))throw Error('Enter the signed consent date and ICF version');
+ if(!$('tw-consent-confirmed').checked)throw Error('Confirm signed consent source verification');
+ const captured=selected;
+ const saved=await api('/api/trial/subjects/'+id+'/consent',{method:'POST',body:JSON.stringify({
+  consent_on:value('tw-consent-date'),consent_version:value('tw-icf'),
+  pis_version:value('tw-pis')||null,consent_language:value('tw-consent-language')||null,
+  consent_obtained_by:value('tw-consent-obtained')||null,
+  signed_consent_source_ref:value('tw-consent-ref')||null,signed_consent_confirmed:true})});
+ if(selected!==captured)return;
+ await loadSubjects();await selectParticipantSubject(id);await selectEnrollmentPatient();
+ $('tw-consent-confirmed').checked=false;
+ notify('tw-status',saved.eligible?'Signed consent recorded. Proceed to enrollment.':
+  'Signed consent recorded. Resolve remaining eligibility criteria or exception approval.');
+ updateConsentPanel();updateEnrollmentReadiness();
+ if(saved.eligible)openStudyStage(4);
  window.dispatchEvent(new Event('cmv:workflow-updated'));
 });};
 $('tw-decline-consent').onclick=()=>{void task('tw-status',async()=>{
