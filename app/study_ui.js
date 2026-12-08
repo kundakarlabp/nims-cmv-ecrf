@@ -672,9 +672,9 @@ $('tw-enroll-save').onclick=()=>{void task('tw-status',async()=>{
  showEnrollmentStudyId();
  await selectParticipantSubject(r.subject.id);
  await refreshInlineRandomization();
- openStudyStage(4);
+ openStudyStage(5);
  window.dispatchEvent(new Event('cmv:workflow-updated'));
- if(!$('tw-progress-step-4'))$('tw-inline-rand-panel').scrollIntoView({block:'center'});
+ if(!$('tw-progress-step-5'))$('tw-inline-rand-panel').scrollIntoView({block:'center'});
 });};
 $('tw-collect-save').onclick=()=>{void task('tw-pcr-status',async()=>{
  requireProcedureSubject('pcr');
@@ -1024,8 +1024,9 @@ function updateEnrollmentReadiness(){
  else if(review.baseline?.is_eligible!==true&&!approved){
    const reasons=reviewedEligibilityReasons(review);
    const pendingConsent=review.inclusion?.written_consent===false&&reasons.length===1;
-   blockers.push(pendingConsent?'Clinical screening criteria met. Record consent in Screening and finalize eligibility.':review.baseline?.exception_review?.staff_recommend_inclusion?'Screening discrepancy recorded; named PI exception approval required before allocation. '+reasons.join('; '):'Saved checklist marked INELIGIBLE. '+reasons.join('; '));
+   blockers.push(pendingConsent?'Clinical screening criteria met. Record signed consent in step 3 before enrollment.':review.baseline?.exception_review?.staff_recommend_inclusion?'Screening discrepancy recorded; named PI exception approval required before allocation. '+reasons.join('; '):'Saved checklist marked INELIGIBLE. '+reasons.join('; '));
  }
+ if(subject&&!subject.consent_recorded)blockers.push('Record signed consent in step 3.');
  if(subject?.donor_cmv_igg!=='positive'&&!(approved&&subject?.donor_cmv_igg==='unknown'))
    blockers.push('Recorded donor CMV IgG is '+(subject?.donor_cmv_igg||'unavailable')+
     '. Correct only from the verified laboratory source, then revalidate eligibility.');
@@ -1100,19 +1101,20 @@ function updateEligibilityProgress(){
 }
 async function loadEligibilitySchema(){
  if(eligibilityItems&&document.querySelectorAll('[data-eligibility]').length===
-   Object.keys(eligibilityItems.inclusion).length+Object.keys(eligibilityItems.exclusion).length)return;
+   Object.keys(eligibilityItems.inclusion).length+Object.keys(eligibilityItems.exclusion).length-1)return;
  eligibilityItems=await api('/api/trial/eligibility-schema');
  const makeFields=(group,items,label)=>{
+  const visible=Object.entries(items).filter(([key])=>!(group==='inclusion'&&key==='written_consent'));
   return '<details class="tw-eligibility-group" id="tw-review-'+group+'-group" open>'+
    '<summary><span>'+label+'</span><strong id="tw-review-'+group+
-     '-count">0 / '+Object.keys(items).length+' reviewed</strong></summary>'+
-   '<div class="tw-eligibility-grid">'+Object.entries(items).map(([key,description])=>
+     '-count">0 / '+visible.length+' reviewed</strong></summary>'+
+   '<div class="tw-eligibility-grid">'+visible.map(([key,description])=>
     '<label>'+txt(description)+'<select data-eligibility="'+group+'" data-key="'+txt(key)+'">'+
     '<option value="">Not assessed</option><option value="true">Yes</option>'+
     '<option value="false">No</option></select></label>').join('')+'</div></details>';
  };
  $('tw-eligibility-fields').innerHTML=
-  '<p class="hint">Source-verified values are suggested where available. Review all clinical criteria explicitly.</p>'+
+  '<p class="hint">Review clinical criteria first; signed consent is recorded in the next step.</p>'+
   '<div class="tw-eligibility-progress" id="tw-eligibility-progress" role="status"></div>'+
   '<p class="hint" id="tw-eligibility-warning" role="status"></p>'+
   makeFields('inclusion',eligibilityItems.inclusion,'Inclusion criteria — all Yes')+
@@ -1217,7 +1219,7 @@ $('tw-quick-approve').onclick=()=>{void task('tw-quick-status',async()=>{
  if(!isCurrent())return;
  window.dispatchEvent(new Event('cmv:workflow-updated'));
  notify('tw-status','Exception approved for today. '+(subject.status==='enrolled'?'Continue to randomization.':'Continue to enrollment.'));
- openStudyStage(subject.status==='enrolled'?4:3);
+ openStudyStage(subject.status==='enrolled'?5:4);
 });};
 $('tw-exception-pi-save').onclick=()=>{void task('tw-status',async()=>{
  const sid=n('tw-checklist-subject'),decision=value('tw-exception-pi-decision');
@@ -1233,7 +1235,7 @@ $('tw-exception-pi-save').onclick=()=>{void task('tw-status',async()=>{
  await loadSubjects();await loadEligibilityReview();
  window.dispatchEvent(new Event('cmv:workflow-updated'));
  notify('tw-status',decision==='yes'?'Eligibility exception approved. Continue to enrollment.':'Eligibility exception declined.');
- if(decision==='yes')openStudyStage(3);
+ if(decision==='yes')openStudyStage(4);
 });};
 $('tw-checklist-save').onclick=()=>{void task('tw-status',async()=>{
  if(!eligibilityItems)await loadEligibilitySchema();
@@ -1242,6 +1244,10 @@ $('tw-checklist-save').onclick=()=>{void task('tw-status',async()=>{
  const make=(group,items)=>{
   const result={};
   for(const key of Object.keys(items)){
+   if(group==='inclusion'&&key==='written_consent'){
+    result[key]=Boolean(studySubjects.find(x=>x.id===subject)?.consent_recorded);
+    continue;
+   }
    const el=Array.from(document.querySelectorAll('[data-eligibility="'+group+'"]'))
     .find(e=>e.dataset.key===key);
    if(!el||el.value==='')throw Error('Complete every inclusion and exclusion item before review');
@@ -1269,14 +1275,14 @@ $('tw-checklist-save').onclick=()=>{void task('tw-status',async()=>{
  }};
  notify('tw-status',r.eligible?
   'Eligible. Confirm enrollment below to generate the Study ID and proceed to randomization.':
-  r.pending_consent?'Clinical screening criteria met. Record consent in Screening, then finalize eligibility.':
+  r.pending_consent?'Clinical screening criteria met. Record signed consent in step 3 before enrollment.':
   'Ineligible: '+reviewedEligibilityReasons(window.cmvSavedEligibility.assessment).join('; ')+
   '. Enrollment and randomization are unavailable.');
  updateEnrollmentReadiness();
- if(r.eligible)openStudyStage(3);
- else if(r.pending_consent)openStudyStage(1);
+ if(r.eligible||r.pending_consent)openStudyStage(r.eligible?4:3);
+ 
  window.dispatchEvent(new Event('cmv:workflow-updated'));
- if(r.eligible&&!$('tw-progress-step-3'))$('tw-enroll-save').scrollIntoView({block:'center'});
+ if(r.eligible&&!$('tw-progress-step-4'))$('tw-enroll-save').scrollIntoView({block:'center'});
 });};
 $('tw-cbc-date').value=''; // Laboratory source date must be entered explicitly.
 $('tw-review-on').value=today(); // Review is an action performed now.
@@ -2081,7 +2087,7 @@ function requireProcedureSubject(kind){
 function clearParticipant(){
  participantRequest++;participantSubject=null;participantContext=null;timelineCursor=null;
  selected=null;
- for(const id of ['tw-screen-date','tw-consent-date','tw-icf','tw-pis','tw-consent-obtained','tw-initials','tw-screen-age','tw-sex','tw-ratg','tw-digg','tw-rigg','tw-donor','tw-relationship','tw-consent-language','tw-screening-notes','tw-enroll-date','tw-anchor-date'])if($(id)){$(id).value='';$(id).disabled=false;}
+ for(const id of ['tw-screen-date','tw-consent-date','tw-icf','tw-pis','tw-consent-obtained','tw-initials','tw-screen-age','tw-sex','tw-ratg','tw-digg','tw-rigg','tw-donor','tw-relationship','tw-consent-language','tw-consent-ref','tw-screening-notes','tw-enroll-date','tw-anchor-date'])if($(id)){$(id).value='';$(id).disabled=false;}
  $('tw-screen-save').disabled=true;
  $('currentPatient').textContent='None';$('records').textContent='Select a participant.';$('entryList').textContent='';
  $('doseResult').textContent='';$('arm').disabled=false;
@@ -2095,7 +2101,7 @@ function renderParticipant(context){
  const changed=context.patient_id!==participantContext?.patient_id;
  if(changed){
   resetPCRControls();resetDrugControls();
-  for(const id of ['tw-screen-date','tw-consent-date','tw-icf','tw-pis','tw-consent-obtained','tw-initials','tw-screen-age','tw-sex','tw-ratg','tw-anchor-date','tw-digg','tw-rigg','tw-donor','tw-relationship','tw-consent-language','tw-screening-notes','tw-enroll-date'])$(id).value='';
+  for(const id of ['tw-screen-date','tw-consent-date','tw-icf','tw-pis','tw-consent-obtained','tw-initials','tw-screen-age','tw-sex','tw-ratg','tw-anchor-date','tw-digg','tw-rigg','tw-donor','tw-relationship','tw-consent-language','tw-consent-ref','tw-screening-notes','tw-enroll-date'])$(id).value='';
   for(const id of ['tw-pi-consent'])$(id).checked=false;
   for(const id of ['tw-collected','tw-accession','tw-reported','tw-assay','tw-result-kind','tw-viral-load','tw-loq','tw-qc','tw-result-reason','tw-review-reason','tw-rx-date','tw-issue-date','tw-return-date'])$(id).value='';
   $('tw-rand-eligibility-confirm').checked=false;
@@ -2105,12 +2111,13 @@ function renderParticipant(context){
  if(typeof window.cmvRenderTrialCompletion==='function')window.cmvRenderTrialCompletion(context);
  const source=context.screening||{},meta=source.metadata||{},subject=context.subject;
  if(subject){
-  const fields={'tw-screen-date':subject.screening_on,'tw-consent-date':source.consent_on,'tw-icf':source.consent_version,'tw-pis':meta.pis_version,'tw-consent-obtained':meta.consent_obtained_by,'tw-initials':meta.participant_initials,'tw-screen-age':meta.age_at_transplant,'tw-sex':meta.sex_at_birth,'tw-ratg':subject.ratg_induction==null?'':String(subject.ratg_induction),'tw-digg':subject.donor_cmv_igg,'tw-rigg':subject.recipient_cmv_igg,'tw-donor':subject.donor_type,'tw-relationship':meta.donor_relationship,'tw-consent-language':meta.consent_language,'tw-screening-notes':source.screening_note,'tw-enroll-date':subject.enrolled_on,'tw-anchor-date':subject.pcr_anchor_on||context.transplant_on};
+  const fields={'tw-screen-date':subject.screening_on,'tw-consent-date':source.consent_on,'tw-icf':source.consent_version,'tw-pis':meta.pis_version,'tw-consent-obtained':meta.consent_obtained_by,'tw-initials':meta.participant_initials,'tw-screen-age':meta.age_at_transplant,'tw-sex':meta.sex_at_birth,'tw-ratg':subject.ratg_induction==null?'':String(subject.ratg_induction),'tw-digg':subject.donor_cmv_igg,'tw-rigg':subject.recipient_cmv_igg,'tw-donor':subject.donor_type,'tw-relationship':meta.donor_relationship,'tw-consent-language':meta.consent_language,'tw-consent-ref':meta.signed_consent_source_ref,'tw-screening-notes':source.screening_note,'tw-enroll-date':subject.enrolled_on,'tw-anchor-date':subject.pcr_anchor_on||context.transplant_on};
   for(const [id,v] of Object.entries(fields)){if($(id))$(id).value=v??'';}
  }
  $('tw-screen-save').disabled=!!subject&&(subject.status!=='screened'||!source.version);
  $('tw-screen-save').textContent=subject?(subject.status==='screened'?'Save screening changes':'Screening recorded'):'Save screening';
- for(const id of ['tw-screen-date','tw-consent-date','tw-icf','tw-pis','tw-consent-obtained','tw-initials','tw-screen-age','tw-sex','tw-ratg','tw-digg','tw-rigg','tw-donor','tw-relationship','tw-consent-language','tw-screening-notes'])if($(id))$(id).disabled=!!subject&&subject.status!=='screened';
+ for(const id of ['tw-screen-date','tw-initials','tw-screen-age','tw-sex','tw-ratg','tw-digg','tw-donor','tw-relationship','tw-screening-notes'])if($(id))$(id).disabled=!!subject&&subject.status!=='screened';
+ for(const id of ['tw-consent-date','tw-icf','tw-pis','tw-consent-obtained','tw-consent-language','tw-consent-ref'])if($(id))$(id).disabled=!!subject&&(subject.status!=='screened'||subject.consent_recorded);
  // Synchronize the screening registry picker as soon as a patient is resolved.
  // The identity change must not await extra patient-banner/network requests.
  if(Array.from($('tw-patient').options).some(o=>o.value===context.patient_id))
