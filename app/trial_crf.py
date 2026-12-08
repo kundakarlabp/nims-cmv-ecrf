@@ -1,5 +1,7 @@
 """Audited, schema-checked CRF v3.0 sections C-L, with private server autosave."""
 import secrets
+import hashlib
+import json
 from datetime import date
 from typing import Any, Literal
 from fastapi import APIRouter, Depends, HTTPException, Query
@@ -381,7 +383,10 @@ def submit_visit_bundle(subject_id:int,data:VisitBundleIn,
     existing=s.scalar(select(TrialCRFEntry).where(
         TrialCRFEntry.subject_id==subject.id,TrialCRFEntry.section=="Q_visit",
         TrialCRFEntry.occurrence_key==key))
+    fingerprint=hashlib.sha256(json.dumps(data.model_dump(mode="json"),sort_keys=True,separators=(",",":")).encode()).hexdigest()
     if existing:
+        if existing.payload.get("_bundle_digest")!=fingerprint:
+            raise HTTPException(409,"This visit has already been saved; edit the existing records")
         return {"entry_id":existing.id,"revision":existing.revision,"already_submitted":True}
     def add_record(item,occurrence,visit_id=None):
         enforce_record_date(subject,item.occurred_on,item.section)
@@ -389,7 +394,13 @@ def submit_visit_bundle(subject_id:int,data:VisitBundleIn,
         if visit_id is not None:payload["clinical_visit_id"]=visit_id
         checked=validate_crf(item.section,payload)
         enforce_source_date(item.section,checked,item.occurred_on)
+        source_key={"D_adherence":"visit_on","E_followup":"actual_visit_on","H_adverse_event":"onset_on","I_clinical_outcome":"outcome_on"}.get(item.section)
+        if source_key and checked.get(source_key)!=item.occurred_on.isoformat():
+            raise HTTPException(422,"Linked record date must match source date")
+        if item.section=="D_adherence" and any(checked.get(k,"")>checked["visit_on"] for k in ("episode_start_on","episode_last_affected_on","restart_on")):
+            raise HTTPException(422,"Exposure dates cannot follow the adherence assessment")
         checked=enrich_from_sources(s,subject,item.section,checked)
+        if item.section=="Q_visit":checked["_bundle_digest"]=fingerprint
         if len(str(checked))>25000:raise HTTPException(413,"Form exceeds allowed size")
         row=TrialCRFEntry(subject_id=subject.id,section=item.section,
             occurrence_key=occurrence or occurrence_for(item.section,checked),
