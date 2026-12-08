@@ -325,6 +325,10 @@ def update_screening(subject_id:int,data:ScreeningUpdateIn,u:AuthContext=Depends
     if not meta:
         meta=TrialScreeningMeta(subject_id=t.id);s.add(meta)
     for key in SCREENING_SOURCE_FIELDS:
+        # Consent has its own post-eligibility step. Existing consent is never
+        # cleared when staff subsequently correct unrelated screening fields.
+        if key in {"consent_on","consent_version"} and key not in data.model_fields_set:
+            continue
         setattr(t,key,getattr(data,key))
     for key in SCREENING_META_FIELDS:
         # Do not erase source-link metadata that was not supplied by the editor.
@@ -687,7 +691,77 @@ def eligibility_review(subject_id:int,data:EligibilityReviewIn,
     return {"subject_id":t.id,"eligible":eligible,
         "reviewed_by":u.user_id,"reviewed_on":data.reviewed_on,
         "pending_consent":pending_consent_only(incl,excl),
-        "note":"A complete checklist is mandatory; no auto-randomization."}
+        "note":"Clinical criteria may be reviewed before consent; enrollment still requires signed consent."}
+
+
+class PostEligibilityConsentIn(BaseModel):
+    consent_on:date
+    consent_version:str=Field(min_length=2,max_length=60)
+    pis_version:str|None=Field(default=None,max_length=80)
+    consent_language:Literal["English","Telugu","Hindi"]|None=None
+    consent_obtained_by:str|None=Field(default=None,max_length=150)
+    signed_consent_source_ref:str|None=Field(default=None,max_length=120)
+    signed_consent_confirmed:Literal[True]
+
+
+@router.post("/subjects/{subject_id}/consent")
+def record_post_eligibility_consent(subject_id:int,data:PostEligibilityConsentIn,
+    u:AuthContext=Depends(current),s:Session=Depends(db)):
+    """Record actual signed consent after clinical eligibility, before enrollment.
+
+    The pre-consent checklist is retained with an attributed review. Only the
+    consent item is reconciled from the new signed source; no other inclusion,
+    exclusion, timing exception or enrollment decision is modified.
+    """
+    role(u,SCREENERS)
+    t=s.scalar(select(TrialSubject).where(TrialSubject.id==subject_id).with_for_update())
+    if not t:raise HTTPException(404,"Screening record not found")
+    eligible_patient(s,t.patient_id)
+    if t.status!="screened" or t.study_code or t.enrolled_on:
+        raise HTTPException(409,"Consent can be recorded only before enrollment")
+    if t.consent_on or t.consent_version:
+        raise HTTPException(409,"Signed consent is already recorded; use an audited correction if source information is wrong")
+    today=date.today()
+    if data.consent_on>today or data.consent_on<t.screening_on:
+        raise HTTPException(422,"Consent date must be between recorded screening and today")
+    check=s.get(TrialEligibility,t.id)
+    if not check or check.reviewed_on>today or (check.baseline or {}).get("requires_source_reverification"):
+        raise HTTPException(422,"Complete and save the current clinical eligibility review before consent")
+    if (set(check.inclusion)!=set(INCLUSION_ITEMS) or set(check.exclusion)!=set(EXCLUSION_ITEMS)
+        or check.inclusion.get("written_consent") is not False
+        or any(type(v) is not bool for v in check.inclusion.values())
+        or any(type(v) is not bool for v in check.exclusion.values())):
+        raise HTTPException(422,"Reconcile the saved clinical checklist before recording consent")
+    old_subject=subject_view(t)
+    old_check=as_dict(check)
+    t.consent_on=data.consent_on
+    t.consent_version=data.consent_version
+    meta=s.get(TrialScreeningMeta,t.id)
+    if not meta:
+        meta=TrialScreeningMeta(subject_id=t.id);s.add(meta)
+    meta.icf_version=data.consent_version
+    meta.pis_version=data.pis_version
+    meta.consent_language=data.consent_language
+    meta.consent_obtained_by=data.consent_obtained_by
+    meta.signed_consent_source_ref=data.signed_consent_source_ref
+    incl=dict(check.inclusion)
+    incl["written_consent"]=True
+    baseline=dict(check.baseline or {})
+    baseline["is_eligible"]=all(incl.values()) and not any(check.exclusion.values())
+    baseline["consent_reconciled_by"]=u.user_id
+    baseline["consent_reconciled_at"]=now().isoformat()
+    baseline["clinical_review_original_on"]=check.reviewed_on.isoformat()
+    # Preserve original investigator clinical review attribution and date.
+    check.inclusion=incl;check.baseline=baseline;check.updated_at=now()
+    audit(s,u,"post_eligibility_consent","trial_subject",str(t.id),t.patient_id,
+          old_subject,subject_view(t),"Signed ICF verified after clinical eligibility; no enrollment or allocation")
+    audit(s,u,"eligibility_consent_reconciled","trial_eligibility",str(t.id),t.patient_id,
+          old_check,as_dict(check),"Only consent criterion derived from attributed signed consent source")
+    s.commit()
+    return {"subject_id":t.id,"consent_recorded":True,
+        "eligible":baseline["is_eligible"],"pending_consent":False,
+        "screening_disposition":screening_disposition(t,check)}
+
 
 
 class EligibilityExceptionRequestIn(BaseModel):

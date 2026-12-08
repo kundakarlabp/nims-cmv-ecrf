@@ -116,7 +116,7 @@ body>header.tw-app-header{display:grid;grid-template-columns:minmax(205px,1fr) m
 #tw-patient-subnav.hide,#tw-patient-banner.hide,#tw-participant-context.hide{display:none!important}
 #study>h2{font-size:20px;letter-spacing:-.4px;margin:0 0 6px}
 #study>.hint{margin:0 0 10px}
-#study #tw-progress-track{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:6px;
+#study #tw-progress-track{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:6px;
  padding:6px 0 13px;border-bottom:1px solid #e4eaf2;margin-bottom:12px}
 #tw-progress-track button{display:flex;align-items:center;justify-content:center;gap:8px;
  border:0;background:transparent;color:#5a6f8b;padding:8px 3px;margin:0;min-height:40px;
@@ -408,7 +408,7 @@ root.insertBefore(subnav,context);
 const study=document.getElementById('study'),columns=study.querySelector('.study-columns');
 const randomCard=document.getElementById('tw-inline-rand-panel');
 columns.appendChild(randomCard);
-const headings=['Screening / consent','Eligibility','Confirm enrollment','Randomization'];
+const headings=['Screening','Clinical eligibility','Informed consent','Confirm enrollment','Randomization'];
 const steps=[];
 for(const [index,card] of [...columns.children].entries()){
  const detail=document.createElement('details');detail.className='tw-progress-stage';
@@ -431,10 +431,9 @@ const screeningCard=steps[0].querySelector('.study-card');
 const screeningSave=document.getElementById('tw-screen-save');
 screeningCard.insertBefore(moreScreening,screeningSave);
 const screenHint=document.createElement('p');screenHint.className='hint';
-screenHint.textContent='Save every screened patient first, even if CMV status, consent or other details are pending. Return to record consent after reviewing clinical eligibility. No allocation is made at screening.';
+screenHint.textContent='Save screening without requiring consent. Complete clinical eligibility, then record signed informed consent before enrollment.';
 screeningCard.prepend(screenHint);
-for(const id of ['tw-pis','tw-consent-language','tw-consent-obtained','tw-initials',
-                 'tw-screen-age','tw-sex','tw-relationship']){
+for(const id of ['tw-initials','tw-screen-age','tw-sex','tw-relationship']){
  const control=document.getElementById(id);
  if(control?.closest('label'))moreScreening.appendChild(control.closest('label'));
 }
@@ -466,7 +465,7 @@ for(const [id,route,label] of [['tw-mark-ineligible','mark-ineligible','document
   notify('tw-status','Screening disposition saved.');
  });};
 }
-const enrollmentCard=steps[2].querySelector('.study-card');
+const enrollmentCard=steps[3].querySelector('.study-card');
 const enrollmentNotice=document.createElement('div');
 enrollmentNotice.id='tw-enrollment-readiness';enrollmentNotice.className='status';
 enrollmentNotice.setAttribute('role','status');
@@ -498,9 +497,9 @@ document.getElementById('course').insertAdjacentElement('afterbegin',courseShort
 // status is read from existing persisted records; buttons never save automatically.
 const progressTrack=document.createElement('nav');
 progressTrack.id='tw-progress-track';progressTrack.setAttribute('aria-label','Start trial stages');
-const progressLabels=['Screening','Eligibility','Enroll','Randomize'];
+const progressLabels=['Screen','Eligibility','Consent','Enroll','Randomize'];
 const progressButtons=[];
-for(let i=0;i<4;i++){
+for(let i=0;i<5;i++){
  const b=document.createElement('button');b.type='button';b.id='tw-track-'+(i+1);
  b.innerHTML='<span>'+(i+1)+'</span><span>'+progressLabels[i]+'</span>';
  b.onclick=()=>{steps.forEach((step,j)=>{step.open=j===i;});};
@@ -528,7 +527,7 @@ completedTrial.innerHTML='<div class="tw-completed-badge">Trial initiated</div>'
 const historicalTrial=document.createElement('details');
 historicalTrial.id='tw-trial-history';historicalTrial.open=true;
 historicalTrial.classList.add('tw-in-progress');
-historicalTrial.innerHTML='<summary>Screening, eligibility, enrollment and randomization history</summary>';
+historicalTrial.innerHTML='<summary>Screening, eligibility, consent, enrollment and randomization history</summary>';
 study.insertBefore(completedTrial,progressTrack);
 study.insertBefore(historicalTrial,progressTrack);
 historicalTrial.append(progressTrack,trialLayout,after);
@@ -829,7 +828,11 @@ async function updateWorkflow(){
   const enrollmentException=Boolean(eligibility?.enrollment_exception_criteria?.length);
   const piException=activeException||enrollmentException;
   const timingApprovalNeeded=s?.status==='enrolled'&&!clinical.allocation?.randomized&&eligibility?.quick_exception_available===true&&!activeException;
-  const eligible=eligibility?.eligibility?.baseline?.is_eligible===true||piException;
+  const review=eligibility?.eligibility,inc=review?.inclusion||{},exc=review?.exclusion||{};
+  const clinicallyEligible=Boolean(review&&
+    Object.entries(inc).every(([key,v])=>key==='written_consent'||v===true)&&
+    Object.values(exc).every(v=>v===false));
+  const eligible=review?.baseline?.is_eligible===true||piException;
   const pendingConsent=s?.screening_disposition==='eligible_pending_consent';
   const amendmentPending=s?.screening_disposition==='ineligible_pending_amendment';
   const roleName=document.getElementById('currentRole').textContent.trim();
@@ -840,12 +843,17 @@ async function updateWorkflow(){
   const ineligible=s?.screening_disposition==='ineligible'||(checked&&!eligible&&!pendingConsent&&!eligibility?.eligibility?.baseline?.requires_source_reverification);
   const randomized=Boolean(clinical.allocation?.randomized);
   const status=[
-   {complete:!!s&&s.status!=='consent_declined',
-    blocked:s?.status==='consent_declined',
-    label:s?.status==='consent_declined'?'Consent declined':s?.consent_recorded?'Screened · consent recorded':s?'Screened · consent pending':'Not started'},
-   {complete:eligible&&!timingApprovalNeeded,blocked:ineligible,label:timingApprovalNeeded?'Timing approval required':eligible?(piException?(activeException?'Exception approved':'Exception approved at enrollment'):'Confirmed'):pendingConsent?'Consent pending':amendmentPending?'Amendment pending':ineligible?'Ineligible':'Pending review'},
-   {complete:!!s?.enrolled_on,blocked:ineligible||s?.status==='consent_declined',label:s?.enrolled_on?'Enrolled':ineligible?'Not applicable':'Pending'},
-   {complete:randomized,blocked:ineligible||s?.status==='consent_declined'||timingApprovalNeeded||(!randomized&&enrollmentException&&!activeException),label:randomized?'Randomized':timingApprovalNeeded||(enrollmentException&&!activeException)?'Timing approval required':ineligible?'Not applicable':'Pending'}
+   {complete:!!s&&s.status!=='consent_declined',blocked:s?.status==='consent_declined',
+    label:s?.status==='consent_declined'?'Consent declined':s?'Screened':'Not started'},
+   {complete:clinicallyEligible||eligible,blocked:ineligible&&!amendmentPending,
+    label:clinicallyEligible?'Clinical criteria reviewed':eligible?'Exception approved':
+      amendmentPending?'Exception review pending':ineligible?'Ineligible':'Pending review'},
+   {complete:!!s?.consent_recorded,blocked:s?.status==='consent_declined',
+    label:s?.consent_recorded?'Signed consent recorded':s?.status==='consent_declined'?'Consent declined':'Consent pending'},
+   {complete:!!s?.enrolled_on,blocked:ineligible||s?.status==='consent_declined'||!s?.consent_recorded,
+    label:s?.enrolled_on?'Enrolled':ineligible?'Not applicable':'Pending'},
+   {complete:randomized,blocked:ineligible||s?.status==='consent_declined'||timingApprovalNeeded||(!randomized&&enrollmentException&&!activeException),
+    label:randomized?'Randomized':timingApprovalNeeded||(enrollmentException&&!activeException)?'Timing approval required':ineligible?'Not applicable':'Pending'}
   ];
   for(let i=0;i<steps.length;i++){
    const stage=status[i];
@@ -862,10 +870,10 @@ async function updateWorkflow(){
   document.getElementById('tw-next-pcr').classList.toggle('done',!!s?.enrolled_on);
   document.getElementById('tw-next-rand').classList.toggle('done',randomized);
   window.cmvRenderTrialCompletion(clinical);
-  const key=(s?.id||'none')+':'+s?.status+':'+eligible+':'+randomized+':'+timingApprovalNeeded+':'+activeException;
+  const key=(s?.id||'none')+':'+s?.status+':'+eligible+':'+Boolean(s?.consent_recorded)+':'+randomized+':'+timingApprovalNeeded+':'+activeException;
   if(lastPatient!==id||lastKey!==key){
    let next=status.findIndex(x=>!x.complete&&!x.blocked);
-   if(next<0)next=3;
+   if(next<0)next=4;
    steps.forEach((step,i)=>{step.open=i===next;});
    lastPatient=id;lastKey=key;
   }
