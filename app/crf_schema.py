@@ -368,6 +368,45 @@ CRF_FORMS["N_laboratory"]["fields"]["everolimus_trough_ng_ml"] = field(
 CRF_FORMS["N_laboratory"]["fields"]["sirolimus_trough_ng_ml"] = field(
     "Sirolimus trough (ng/mL), if obtained", "number", minimum=0)
 
+# Supplementary exposure and differential fields remain optional for legacy entries.
+for _section in ("C_baseline","E_followup","N_laboratory"):
+    CRF_FORMS[_section]["fields"].update({
+        "neutrophil_percent":field("Neutrophils (%)","number",minimum=0,maximum=100),
+        "anc_basis":field("ANC source","select",choices=["reported","calculated"]),
+    })
+CRF_FORMS["M_medication"]["fields"].update({
+    "morning_dose":field("Morning dose (same unit)","number",minimum=0),
+    "midday_dose":field("Midday dose (same unit)","number",minimum=0),
+    "evening_dose":field("Evening / bedtime dose (same unit)","number",minimum=0),
+})
+CRF_FORMS["D_adherence"]["fields"].update({
+    "exposure_status":field("Actual prophylaxis exposure","select",choices=["taken_as_prescribed","missed","incorrect_dose","not_started","discontinued","completed","unknown"]),
+    "episode_start_on":field("First affected date","date"),
+    "episode_last_affected_on":field("Last affected date (blank if ongoing/unknown)","date"),
+    "miss_pattern":field("Missed dose pattern","select",choices=["consecutive","intermittent","unknown"]),
+    "prescribed_dose_mg":field("Prescribed dose at deviation (mg)","number",minimum=0),
+    "prescribed_frequency":field("Prescribed frequency / exact schedule"),
+    "actual_dose_mg":field("Actual dose taken (mg)","number",minimum=0),
+    "actual_frequency":field("Actual frequency"),
+    "missed_total_mg":field("Total confirmed missed dose (mg)","number",minimum=0),
+    "deviation_reason":field("Reason","select",choices=["neutropenia","other_cytopenia","renal_dysfunction","intolerance","stock_unavailable","financial","forgot","misunderstanding","hospitalization","clinician_directed","other","unknown"]),
+    "initiated_by":field("Interruption initiated by","select",choices=["clinician","patient_caregiver","other","unknown"]),
+    "restart_status":field("Restart status","select",choices=["restarted","ongoing","permanently_discontinued","unknown"]),
+    "restart_on":field("Actual restart / correction date","date"),
+    "restart_dose_mg":field("Restart dose (mg)","number",minimum=0),
+    "restart_frequency":field("Restart frequency"),
+    "management_plan":field("Management / reassessment plan","textarea"),
+    "assessment_source":field("Adherence assessment source","select",choices=["patient_report","pill_count","dispensing_record","clinical_record","multiple","unknown"]),
+    "last_assessed_on":field("Last adherence assessment date","date"),
+})
+CRF_FORMS["Q_visit"]["fields"].update({
+    "clinical_status":field("Clinical status","select",choices=["well","symptomatic","not_assessed"]),
+    "weight_kg":field("Weight (kg)","number",minimum=0,maximum=300),
+    "blood_pressure":field("Blood pressure (mmHg)"),
+    "temperature_c":field("Temperature (°C)","number",minimum=25,maximum=45),
+    "interval_events_status":field("Interval events","select",choices=["none_reported","events_recorded","not_assessed"]),
+})
+
 def validate_payload(section:str,payload:dict[str,Any],partial:bool=False)->dict[str,Any]:
     """Validate types without inventing an absent laboratory finding or event."""
     spec=CRF_FORMS.get(section)
@@ -416,16 +455,55 @@ def validate_payload(section:str,payload:dict[str,Any],partial:bool=False)->dict
                       ("sample_on","reported_on"),("admitted_on","discharged_on")):
         if checked.get(start) and checked.get(end) and checked[end]<checked[start]:
             raise ValueError("End date cannot precede start/sample/admission date")
-    if section=="N_laboratory":
+    if section in ("C_baseline","E_followup","N_laboratory"):
+        if "neutrophil_percent" in checked and "wbc_per_ul" in checked and (
+                "anc_per_ul" not in checked or checked.get("anc_basis")=="calculated"):
+            checked["anc_per_ul"]=round(checked["wbc_per_ul"]*checked["neutrophil_percent"]/100,2)
+            checked["anc_basis"]="calculated"
+        elif "anc_per_ul" in checked and "neutrophil_percent" in checked:
+            checked.setdefault("anc_basis","reported")
+        if checked.get("anc_basis")=="calculated" and not partial and not {"neutrophil_percent","wbc_per_ul"}.issubset(checked):
+            raise ValueError("Calculated ANC requires WBC and neutrophil percentage")
         if "anc_per_ul" in checked and "wbc_per_ul" in checked and checked["anc_per_ul"]>checked["wbc_per_ul"]:
             raise ValueError("ANC cannot exceed WBC in the same sample; verify units/source")
     if section=="M_medication" and not partial:
         if checked.get("record_type") not in ("withheld","discontinued"):
-            if not checked.get("dose_per_administration") or not checked.get("dose_unit") or not checked.get("frequency") or not checked.get("route"):
+            slots=[key for key in ("morning_dose","midday_dose","evening_dose") if key in checked]
+            if slots:
+                expected={"once_daily":1,"twice_daily":2,"three_times_daily":3}.get(checked.get("frequency"))
+                if expected is None or len([k for k in slots if checked[k]>0])!=expected:
+                    raise ValueError("Positive individual dose count must match OD/BD/TID frequency")
+                if "dose_per_administration" in checked:
+                    raise ValueError("Enter individual doses or a uniform dose, not both")
+            if not (slots or checked.get("dose_per_administration")) or not checked.get("dose_unit") or not checked.get("frequency") or not checked.get("route"):
                 raise ValueError("Record a positive dose, unit, frequency and route")
         if checked.get("drug")=="other" and not checked.get("other_drug"):
             raise ValueError("Name the other medication")
         if checked.get("frequency")=="other" and not checked.get("timing_details"):
             raise ValueError("Specify the dosing frequency / timing")
+    if section=="D_adherence":
+        start=checked.get("episode_start_on")
+        end=checked.get("episode_last_affected_on")
+        restart=checked.get("restart_on")
+        assessment=checked.get("last_assessed_on",checked.get("visit_on"))
+        if assessment and any(v and v>assessment for v in (start,end,restart)):
+            raise ValueError("Exposure dates cannot follow the assessment date")
+        if checked.get("last_assessed_on") and checked.get("visit_on") and checked["last_assessed_on"]<checked["visit_on"]:
+            raise ValueError("Last assessment cannot precede original assessment")
+        if start and end and end<start:
+            raise ValueError("Last affected date precedes first affected date")
+        if restart and ((start and restart<start) or (end and restart<end)):
+            raise ValueError("Restart date precedes the affected period")
+        if not partial and checked.get("exposure_status") in ("missed","incorrect_dose","not_started","discontinued"):
+            if not start or not checked.get("deviation_reason") or not checked.get("restart_status"):
+                raise ValueError("Record first affected date, reason and current restart status")
+            if checked.get("restart_status")=="restarted" and not restart:
+                raise ValueError("Record actual restart date")
+            if checked.get("restart_status")!="restarted" and restart:
+                raise ValueError("Restart date conflicts with current restart status")
+            if checked.get("exposure_status")=="missed" and not checked.get("miss_pattern"):
+                checked["miss_pattern"]="unknown"
+        if checked.get("exposure_status")=="missed" and "missed_doses" in checked and "prescribed_dose_mg" in checked:
+            checked["missed_total_mg"]=round(checked["missed_doses"]*checked["prescribed_dose_mg"],2)
     return checked
 

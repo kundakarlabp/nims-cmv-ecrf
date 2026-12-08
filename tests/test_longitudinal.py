@@ -3,6 +3,7 @@ from datetime import date
 import pytest
 from app.main import app  # Initialize application routers before direct helpers.
 from app.crf_schema import validate_payload
+from test_foundation import fresh_db  # noqa: F401
 
 
 def test_longitudinal_medication_retains_dose_and_formulation():
@@ -111,3 +112,76 @@ def test_discontinued_medication_does_not_require_dose():
         indication="study_prophylaxis", record_type="discontinued",
         source_reference="TEST-STOP")
     assert validate_payload("M_medication", data) == data
+
+
+def test_differential_calculates_anc_without_replacing_reported_count():
+    data = dict(sample_on="2026-10-03", context="unscheduled",
+                source_reference="TEST-LAB", wbc_per_ul=4000, neutrophil_percent=25)
+    result = validate_payload("N_laboratory", data)
+    assert result["anc_per_ul"] == 1000 and result["anc_basis"] == "calculated"
+    assert validate_payload("N_laboratory", dict(data, anc_per_ul=990))["anc_per_ul"] == 990
+    with pytest.raises(ValueError):
+        validate_payload("N_laboratory", dict(data, neutrophil_percent=101))
+
+
+def test_individual_medication_doses_and_adherence_episode():
+    data = dict(start_on="2026-10-03", record_type="prescribed",
+        drug="tacrolimus_immediate_release", indication="maintenance",
+        frequency="twice_daily", dose_unit="mg", morning_dose=2.5, evening_dose=1.5,
+        route="oral", source_reference="TEST-RX")
+    assert validate_payload("M_medication", data) == data
+    with pytest.raises(ValueError, match="dose"):
+        validate_payload("M_medication", dict(data, dose_per_administration=2))
+    with pytest.raises(ValueError, match="frequency"):
+        validate_payload("M_medication", dict(data, frequency="three_times_daily"))
+    adherence = dict(visit_on="2026-10-08", exposure_status="missed",
+        episode_start_on="2026-10-04", episode_last_affected_on="2026-10-06",
+        restart_status="restarted", restart_on="2026-10-07",
+        deviation_reason="neutropenia", missed_doses=3, prescribed_dose_mg=450)
+    assert validate_payload("D_adherence", adherence)["missed_total_mg"] == 1350
+    with pytest.raises(ValueError, match="Restart"):
+        validate_payload("D_adherence", dict(adherence, restart_on="2026-10-03"))
+
+
+def test_integrated_visit_atomic_and_retry_safe(fresh_db):
+    from fastapi.testclient import TestClient
+    from test_foundation import auth, setup_synthetic_trial
+    with TestClient(app) as admin:
+        h = auth(admin)
+        _, sid = setup_synthetic_trial(admin,h)
+        assert admin.post("/api/users", headers=h, json={
+            "username":"bundlepi","display_name":"Synthetic Bundle PI","role":"pi",
+            "password":"SyntheticBundlePassword123!"}).status_code == 200
+    with TestClient(app) as pi:
+        h = auth(pi,"bundlepi","SyntheticBundlePassword123!")
+        enrolled = pi.post(f"/api/trial/subjects/{sid}/enroll", headers=h, json={
+            "enrolled_on":"2026-10-03","pcr_anchor_on":"2026-10-01",
+            "pcr_anchor_basis":"transplant_date","protocol_reference":"protocol-v5",
+            "reviewed_eligibility_and_consent":True,"approved_visit_anchor":True})
+        assert enrolled.status_code == 200, enrolled.text
+        base=f"/api/trial/crf/subjects/{sid}"
+        visit={"section":"Q_visit","occurred_on":"2026-10-08",
+            "payload":{"visit_on":"2026-10-08","visit_type":"outpatient","clinical_status":"well"}}
+        lab={"section":"N_laboratory","occurred_on":"2026-10-08",
+            "payload":{"sample_on":"2026-10-08","context":"unscheduled","source_reference":"TEST-LAB",
+            "wbc_per_ul":5000,"neutrophil_percent":40}}
+        data={"request_id":"synthetic-test-bundle-001","visit":visit,"details":[lab]}
+        draft=pi.put(base+"/drafts/Q_visit",headers=h,json={
+            "occurrence_key":"BUNDLE","occurred_on":"2026-10-08","payload":data})
+        assert draft.status_code==200,draft.text
+        assert pi.get(base+"/drafts/Q_visit?occurrence_key=BUNDLE").json()["draft"]["payload"]==data
+        invalid=dict(lab,payload=dict(lab["payload"],neutrophil_percent=150))
+        bad=pi.post(base+"/visit-bundle",headers=h,json=dict(data,details=[lab,invalid]))
+        assert bad.status_code==422,bad.text
+        assert pi.get(base+"/entries").json()["entries"]==[]
+        saved=pi.post(base+"/visit-bundle",headers=h,json=data)
+        assert saved.status_code==200,saved.text
+        retry=pi.post(base+"/visit-bundle",headers=h,json=data)
+        assert retry.status_code==200,retry.text
+        assert retry.json()["already_submitted"] is True
+        rows=pi.get(base+"/entries").json()["entries"]
+        assert len(rows)==2
+        result=next(row for row in rows if row["section"]=="N_laboratory")
+        assert result["payload"]["anc_per_ul"]==2000
+        assert result["payload"]["clinical_visit_id"]==saved.json()["entry_id"]
+        assert pi.post(base+"/visit-bundle",headers=h,json=dict(data,details=[])).status_code==409

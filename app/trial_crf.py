@@ -1,5 +1,7 @@
 """Audited, schema-checked CRF v3.0 sections C-L, with private server autosave."""
 import secrets
+import hashlib
+import json
 from datetime import date
 from typing import Any, Literal
 from fastapi import APIRouter, Depends, HTTPException, Query
@@ -270,13 +272,28 @@ def save_draft(subject_id:int,section:str,data:CRFDraftInput,
                u:AuthContext=Depends(current),s:Session=Depends(db)):
     allow_write(u,section);subject=find_subject(s,subject_id)
     enforce_record_date(subject,data.occurred_on,section)
-    checked=validate_crf(section,data.payload,partial=True)
-    enforce_visit_link(s,subject,checked)
-    enforce_source_date(section,checked,data.occurred_on)
+    if section=="Q_visit" and data.occurrence_key=="BUNDLE":
+        try:bundle=VisitBundleIn.model_validate(data.payload)
+        except ValueError as err:raise HTTPException(422,"Invalid integrated visit draft") from err
+        if bundle.visit.section!="Q_visit" or bundle.visit.occurred_on!=data.occurred_on:
+            raise HTTPException(422,"Draft visit date mismatch")
+        for item in [bundle.visit,*bundle.details]:
+            if item.section not in {"Q_visit","M_medication","N_laboratory","O_infection","D_adherence","E_followup","H_adverse_event","I_clinical_outcome"}:
+                raise HTTPException(422,"Unsupported visit draft section")
+            allow_write(u,item.section)
+            if "clinical_visit_id" in item.payload:raise HTTPException(422,"Manual visit link prohibited")
+            validate_crf(item.section,item.payload,partial=True)
+            enforce_record_date(subject,item.occurred_on,item.section)
+        checked=bundle.model_dump(mode="json",exclude_none=True)
+    else:
+        checked=validate_crf(section,data.payload,partial=True)
+        enforce_visit_link(s,subject,checked)
+        enforce_source_date(section,checked,data.occurred_on)
     if len(str(checked))>25000:raise HTTPException(413,"Draft too large")
     # Occurrence keys for draft forms: MAIN, M01 etc, or NEW for event work.
     if data.occurrence_key not in ("MAIN","NEW") and not (
-        section=="E_followup" and data.occurrence_key in {"M01","M02","M03","M04","M06","M09","M12"}):
+        (section=="E_followup" and data.occurrence_key in {"M01","M02","M03","M04","M06","M09","M12"}) or
+        (section=="Q_visit" and data.occurrence_key=="BUNDLE")):
         raise HTTPException(422,"Invalid draft occurrence")
     d=s.scalar(select(TrialCRFDraft).where(TrialCRFDraft.user_id==u.user_id,
         TrialCRFDraft.subject_id==subject.id,TrialCRFDraft.section==section,
@@ -342,6 +359,139 @@ def submit_crf(subject_id:int,data:CRFSubmitIn,
         s.rollback();raise HTTPException(409,"This visit/section is already submitted; edit with reason")
     return {"entry_id":row.id,"revision":row.revision,"occurrence_key":key,
             "review_status":"pending"}
+
+class VisitDetailIn(CRFSubmitIn):
+    existing_entry_id:int|None=Field(default=None,ge=1)
+    expected_revision:int|None=Field(default=None,ge=1)
+
+class VisitBundleIn(BaseModel):
+    request_id:str=Field(min_length=16,max_length=54,pattern=r"^[a-zA-Z0-9-]+$")
+    visit:CRFSubmitIn
+    details:list[VisitDetailIn]=Field(default_factory=list,max_length=40)
+
+@router.post("/subjects/{subject_id}/visit-bundle")
+def submit_visit_bundle(subject_id:int,data:VisitBundleIn,
+                        u:AuthContext=Depends(current),s:Session=Depends(db)):
+    """One atomic clinical encounter, retaining the existing structured CRF entries."""
+    allow_write(u,"Q_visit")
+    subject=find_subject(s,subject_id)
+    if not subject.enrolled_on:raise HTTPException(409,"Screening not enrolled")
+    if data.visit.section!="Q_visit":raise HTTPException(422,"Clinical visit required")
+    permitted={"M_medication","N_laboratory","O_infection","D_adherence","E_followup","H_adverse_event","I_clinical_outcome"}
+    # Enforce section-level permissions even when submitted together.
+    for detail in data.details:
+        if detail.section not in permitted:raise HTTPException(422,"Unsupported linked section")
+        allow_write(u,detail.section)
+        if "clinical_visit_id" in detail.payload:raise HTTPException(422,"Visit link is assigned by the server")
+        if detail.existing_entry_id is not None and (detail.section!="D_adherence" or detail.expected_revision is None):
+            raise HTTPException(422,"Existing entry updates are limited to revision-checked adherence episodes")
+        if detail.existing_entry_id is None and detail.expected_revision is not None:
+            raise HTTPException(422,"Revision supplied without an existing entry")
+    # Serialize same-subject submissions on PostgreSQL; database uniqueness is the retry backstop.
+    s.scalar(select(TrialSubject).where(TrialSubject.id==subject.id).with_for_update())
+    key="VISIT-"+data.request_id
+    existing=s.scalar(select(TrialCRFEntry).where(
+        TrialCRFEntry.subject_id==subject.id,TrialCRFEntry.section=="Q_visit",
+        TrialCRFEntry.occurrence_key==key))
+    fingerprint=hashlib.sha256(json.dumps(data.model_dump(mode="json",exclude_none=True),sort_keys=True,separators=(",",":")).encode()).hexdigest()
+    if existing:
+        if existing.payload.get("_bundle_digest")!=fingerprint:
+            raise HTTPException(409,"This visit has already been saved; edit the existing records")
+        return {"entry_id":existing.id,"revision":existing.revision,"already_submitted":True}
+    def add_record(item,occurrence,visit_id=None):
+        enforce_record_date(subject,item.occurred_on,item.section)
+        payload=dict(item.payload)
+        if visit_id is not None:payload["clinical_visit_id"]=visit_id
+        checked=validate_crf(item.section,payload)
+        enforce_source_date(item.section,checked,item.occurred_on)
+        source_key={"D_adherence":"visit_on","E_followup":"actual_visit_on","H_adverse_event":"onset_on","I_clinical_outcome":"outcome_on"}.get(item.section)
+        if source_key and checked.get(source_key)!=item.occurred_on.isoformat():
+            raise HTTPException(422,"Linked record date must match source date")
+        if item.section=="D_adherence" and checked.get("episode_start_on"):
+            previous=s.scalars(select(TrialCRFEntry).where(
+                TrialCRFEntry.subject_id==subject.id,TrialCRFEntry.section=="D_adherence")).all()
+            if any(row.payload.get("episode_start_on")==checked["episode_start_on"] and
+                   row.payload.get("exposure_status")==checked.get("exposure_status") for row in previous):
+                raise HTTPException(409,"An episode with this onset is already recorded; update the existing episode")
+        checked=enrich_from_sources(s,subject,item.section,checked)
+        if item.section=="Q_visit":checked["_bundle_digest"]=fingerprint
+        if len(str(checked))>25000:raise HTTPException(413,"Form exceeds allowed size")
+        row=TrialCRFEntry(subject_id=subject.id,section=item.section,
+            occurrence_key=occurrence or occurrence_for(item.section,checked),
+            occurred_on=item.occurred_on,payload=checked,created_by=u.user_id,updated_by=u.user_id)
+        s.add(row)
+        s.flush()
+        audit(s,u,"crf_submit","trial_crf",str(row.id),subject.patient_id,None,
+              as_dict(row),"Integrated clinical visit; source review pending")
+        return row
+    def update_episode(detail,visit):
+        row=s.get(TrialCRFEntry,detail.existing_entry_id)
+        if not row or row.subject_id!=subject.id or row.section!="D_adherence":
+            raise HTTPException(422,"Existing adherence episode does not belong to this participant")
+        if row.revision!=detail.expected_revision or row.payload.get("restart_status")!="ongoing":
+            raise HTTPException(409,"Adherence episode changed; reload before updating")
+        if visit.occurred_on.isoformat()<row.payload.get("last_assessed_on",row.occurred_on.isoformat()):
+            raise HTTPException(422,"Cannot reassess an episode before its last assessment")
+        if detail.occurred_on!=visit.occurred_on:
+            raise HTTPException(422,"Reassessment date must match this visit")
+        supplied=dict(detail.payload)
+        if supplied.get("episode_start_on")!=row.payload.get("episode_start_on"):
+            raise HTTPException(422,"Keep the original interruption onset when updating")
+        if supplied.get("exposure_status")!=row.payload.get("exposure_status"):
+            raise HTTPException(422,"Keep the original episode type when updating restart status")
+        supplied["visit_on"]=row.payload["visit_on"]
+        supplied["last_assessed_on"]=visit.occurred_on.isoformat()
+        if row.payload.get("clinical_visit_id"):supplied["clinical_visit_id"]=row.payload["clinical_visit_id"]
+        checked=enrich_from_sources(s,subject,row.section,validate_crf(row.section,supplied))
+        checked["_last_assessment_visit_id"]=visit.id
+        old=as_dict(row)
+        changed=s.execute(update(TrialCRFEntry).where(TrialCRFEntry.id==row.id,
+             TrialCRFEntry.revision==detail.expected_revision).values(payload=checked,
+             updated_by=u.user_id,updated_at=now(),revision=TrialCRFEntry.revision+1))
+        if changed.rowcount!=1:raise HTTPException(409,"Concurrent episode update")
+        s.flush();s.refresh(row)
+        audit(s,u,"crf_correct","trial_crf",str(row.id),subject.patient_id,
+              old,as_dict(row),"Documented adherence reassessment at new clinical visit")
+    try:
+        visit=add_record(data.visit,key)
+        for detail in data.details:
+            if detail.existing_entry_id is not None:update_episode(detail,visit)
+            else:add_record(detail,None,visit.id)
+        s.commit()
+    except IntegrityError:
+        s.rollback()
+        raise HTTPException(409,"Duplicate visit or protocol assessment; reload existing records")
+    except Exception:
+        s.rollback()
+        raise
+    return {"entry_id":visit.id,"revision":visit.revision,"review_status":"pending"}
+
+@router.get("/subjects/{subject_id}/ongoing-adherence")
+def ongoing_adherence(subject_id:int,as_of:date,u:AuthContext=Depends(current),s:Session=Depends(db)):
+    allow_read(u,"D_adherence")
+    subject=find_subject(s,subject_id)
+    rows=s.scalars(select(TrialCRFEntry).where(TrialCRFEntry.subject_id==subject.id,
+        TrialCRFEntry.section=="D_adherence",TrialCRFEntry.occurred_on<=as_of)
+        .order_by(TrialCRFEntry.occurred_on.desc(),TrialCRFEntry.id.desc())).all()
+    return {"records":[visible_entry(row,review_state(s,row)) for row in rows
+        if row.payload.get("restart_status")=="ongoing" and row.payload.get("episode_start_on")
+        and row.payload.get("last_assessed_on",row.occurred_on.isoformat())<=as_of.isoformat()]}
+
+@router.get("/subjects/{subject_id}/medications-as-of")
+def medications_as_of(subject_id:int,as_of:date,
+                       u:AuthContext=Depends(current),s:Session=Depends(db)):
+    allow_read(u,"Q_visit")
+    allow_read(u,"M_medication")
+    subject=find_subject(s,subject_id)
+    rows=s.scalars(select(TrialCRFEntry).where(
+        TrialCRFEntry.subject_id==subject.id,TrialCRFEntry.section=="M_medication",
+        TrialCRFEntry.occurred_on<=as_of
+    ).order_by(TrialCRFEntry.occurred_on.desc(),TrialCRFEntry.id.desc())).all()
+    from types import SimpleNamespace
+    return {"records":[dict(visible_entry(row,review_state(s,row)),
+                       recorded_end_before_visit=ended,same_day_ambiguity=ambiguous)
+                  for row,ended,ambiguous in medication_reconciliation_rows(rows,SimpleNamespace(occurred_on=as_of))],
+            "note":"Previous documented regimen; verify actual use before confirming."}
 
 class CRFEditIn(BaseModel):
     expected_revision:int=Field(ge=1)
