@@ -1,7 +1,7 @@
 """Synthetic regression for the actual post-eligibility consent handoff."""
 from fastapi.testclient import TestClient
 
-from test_foundation import app, auth
+from test_foundation import app, auth, fresh_db  # noqa: F401 — isolated DB fixture
 from app.trial_api import INCLUSION_ITEMS, EXCLUSION_ITEMS
 
 
