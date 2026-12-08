@@ -284,7 +284,7 @@ def save_draft(subject_id:int,section:str,data:CRFDraftInput,
             if "clinical_visit_id" in item.payload:raise HTTPException(422,"Manual visit link prohibited")
             validate_crf(item.section,item.payload,partial=True)
             enforce_record_date(subject,item.occurred_on,item.section)
-        checked=bundle.model_dump(mode="json")
+        checked=bundle.model_dump(mode="json",exclude_none=True)
     else:
         checked=validate_crf(section,data.payload,partial=True)
         enforce_visit_link(s,subject,checked)
@@ -360,10 +360,14 @@ def submit_crf(subject_id:int,data:CRFSubmitIn,
     return {"entry_id":row.id,"revision":row.revision,"occurrence_key":key,
             "review_status":"pending"}
 
+class VisitDetailIn(CRFSubmitIn):
+    existing_entry_id:int|None=Field(default=None,ge=1)
+    expected_revision:int|None=Field(default=None,ge=1)
+
 class VisitBundleIn(BaseModel):
     request_id:str=Field(min_length=16,max_length=54,pattern=r"^[a-zA-Z0-9-]+$")
     visit:CRFSubmitIn
-    details:list[CRFSubmitIn]=Field(default_factory=list,max_length=40)
+    details:list[VisitDetailIn]=Field(default_factory=list,max_length=40)
 
 @router.post("/subjects/{subject_id}/visit-bundle")
 def submit_visit_bundle(subject_id:int,data:VisitBundleIn,
@@ -379,11 +383,17 @@ def submit_visit_bundle(subject_id:int,data:VisitBundleIn,
         if detail.section not in permitted:raise HTTPException(422,"Unsupported linked section")
         allow_write(u,detail.section)
         if "clinical_visit_id" in detail.payload:raise HTTPException(422,"Visit link is assigned by the server")
+        if detail.existing_entry_id is not None and (detail.section!="D_adherence" or detail.expected_revision is None):
+            raise HTTPException(422,"Existing entry updates are limited to revision-checked adherence episodes")
+        if detail.existing_entry_id is None and detail.expected_revision is not None:
+            raise HTTPException(422,"Revision supplied without an existing entry")
+    # Serialize same-subject submissions on PostgreSQL; database uniqueness is the retry backstop.
+    s.scalar(select(TrialSubject).where(TrialSubject.id==subject.id).with_for_update())
     key="VISIT-"+data.request_id
     existing=s.scalar(select(TrialCRFEntry).where(
         TrialCRFEntry.subject_id==subject.id,TrialCRFEntry.section=="Q_visit",
         TrialCRFEntry.occurrence_key==key))
-    fingerprint=hashlib.sha256(json.dumps(data.model_dump(mode="json"),sort_keys=True,separators=(",",":")).encode()).hexdigest()
+    fingerprint=hashlib.sha256(json.dumps(data.model_dump(mode="json",exclude_none=True),sort_keys=True,separators=(",",":")).encode()).hexdigest()
     if existing:
         if existing.payload.get("_bundle_digest")!=fingerprint:
             raise HTTPException(409,"This visit has already been saved; edit the existing records")
@@ -397,8 +407,12 @@ def submit_visit_bundle(subject_id:int,data:VisitBundleIn,
         source_key={"D_adherence":"visit_on","E_followup":"actual_visit_on","H_adverse_event":"onset_on","I_clinical_outcome":"outcome_on"}.get(item.section)
         if source_key and checked.get(source_key)!=item.occurred_on.isoformat():
             raise HTTPException(422,"Linked record date must match source date")
-        if item.section=="D_adherence" and any(checked.get(k,"")>checked["visit_on"] for k in ("episode_start_on","episode_last_affected_on","restart_on")):
-            raise HTTPException(422,"Exposure dates cannot follow the adherence assessment")
+        if item.section=="D_adherence" and checked.get("episode_start_on"):
+            previous=s.scalars(select(TrialCRFEntry).where(
+                TrialCRFEntry.subject_id==subject.id,TrialCRFEntry.section=="D_adherence")).all()
+            if any(row.payload.get("episode_start_on")==checked["episode_start_on"] and
+                   row.payload.get("exposure_status")==checked.get("exposure_status") for row in previous):
+                raise HTTPException(409,"An episode with this onset is already recorded; update the existing episode")
         checked=enrich_from_sources(s,subject,item.section,checked)
         if item.section=="Q_visit":checked["_bundle_digest"]=fingerprint
         if len(str(checked))>25000:raise HTTPException(413,"Form exceeds allowed size")
@@ -410,9 +424,39 @@ def submit_visit_bundle(subject_id:int,data:VisitBundleIn,
         audit(s,u,"crf_submit","trial_crf",str(row.id),subject.patient_id,None,
               as_dict(row),"Integrated clinical visit; source review pending")
         return row
+    def update_episode(detail,visit):
+        row=s.get(TrialCRFEntry,detail.existing_entry_id)
+        if not row or row.subject_id!=subject.id or row.section!="D_adherence":
+            raise HTTPException(422,"Existing adherence episode does not belong to this participant")
+        if row.revision!=detail.expected_revision or row.payload.get("restart_status")!="ongoing":
+            raise HTTPException(409,"Adherence episode changed; reload before updating")
+        if visit.occurred_on.isoformat()<row.payload.get("last_assessed_on",row.occurred_on.isoformat()):
+            raise HTTPException(422,"Cannot reassess an episode before its last assessment")
+        if detail.occurred_on!=visit.occurred_on:
+            raise HTTPException(422,"Reassessment date must match this visit")
+        supplied=dict(detail.payload)
+        if supplied.get("episode_start_on")!=row.payload.get("episode_start_on"):
+            raise HTTPException(422,"Keep the original interruption onset when updating")
+        if supplied.get("exposure_status")!=row.payload.get("exposure_status"):
+            raise HTTPException(422,"Keep the original episode type when updating restart status")
+        supplied["visit_on"]=row.payload["visit_on"]
+        supplied["last_assessed_on"]=visit.occurred_on.isoformat()
+        if row.payload.get("clinical_visit_id"):supplied["clinical_visit_id"]=row.payload["clinical_visit_id"]
+        checked=enrich_from_sources(s,subject,row.section,validate_crf(row.section,supplied))
+        checked["_last_assessment_visit_id"]=visit.id
+        old=as_dict(row)
+        changed=s.execute(update(TrialCRFEntry).where(TrialCRFEntry.id==row.id,
+             TrialCRFEntry.revision==detail.expected_revision).values(payload=checked,
+             updated_by=u.user_id,updated_at=now(),revision=TrialCRFEntry.revision+1))
+        if changed.rowcount!=1:raise HTTPException(409,"Concurrent episode update")
+        s.flush();s.refresh(row)
+        audit(s,u,"crf_correct","trial_crf",str(row.id),subject.patient_id,
+              old,as_dict(row),"Documented adherence reassessment at new clinical visit")
     try:
         visit=add_record(data.visit,key)
-        for detail in data.details:add_record(detail,None,visit.id)
+        for detail in data.details:
+            if detail.existing_entry_id is not None:update_episode(detail,visit)
+            else:add_record(detail,None,visit.id)
         s.commit()
     except IntegrityError:
         s.rollback()
@@ -421,6 +465,17 @@ def submit_visit_bundle(subject_id:int,data:VisitBundleIn,
         s.rollback()
         raise
     return {"entry_id":visit.id,"revision":visit.revision,"review_status":"pending"}
+
+@router.get("/subjects/{subject_id}/ongoing-adherence")
+def ongoing_adherence(subject_id:int,as_of:date,u:AuthContext=Depends(current),s:Session=Depends(db)):
+    allow_read(u,"D_adherence")
+    subject=find_subject(s,subject_id)
+    rows=s.scalars(select(TrialCRFEntry).where(TrialCRFEntry.subject_id==subject.id,
+        TrialCRFEntry.section=="D_adherence",TrialCRFEntry.occurred_on<=as_of)
+        .order_by(TrialCRFEntry.occurred_on.desc(),TrialCRFEntry.id.desc())).all()
+    return {"records":[visible_entry(row,review_state(s,row)) for row in rows
+        if row.payload.get("restart_status")=="ongoing" and row.payload.get("episode_start_on")
+        and row.payload.get("last_assessed_on",row.occurred_on.isoformat())<=as_of.isoformat()]}
 
 @router.get("/subjects/{subject_id}/medications-as-of")
 def medications_as_of(subject_id:int,as_of:date,
