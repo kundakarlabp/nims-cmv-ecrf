@@ -101,6 +101,9 @@ def exposure_summary(rows,as_of):
     assessed_plan_doses=0
     assessed_plan_mg=0
     evaluated_intervals=0
+    adherence_numerator=0
+    adherence_denominator=0
+    missed_mg_incomplete=False
     for i,(start,end,p) in enumerate(intervals):
         if any(i!=j and a<=end and b>=start for j,(a,b,_) in enumerate(intervals)):
             warnings.add("Overlapping adherence intervals excluded to prevent double counting.")
@@ -124,6 +127,8 @@ def exposure_summary(rows,as_of):
             elif number(unit) and doses and all(x==unit for x in doses):missed_mg=missed*unit
             else:
                 warnings.add("Missed mg cannot be determined for a variable dose regimen.")
+                known_missed+=missed
+                missed_mg_incomplete=True
                 continue
             known_missed+=missed;known_missed_mg+=missed_mg
             if missed==n or p.get("remaining_doses_taken")=="yes":
@@ -132,6 +137,8 @@ def exposure_summary(rows,as_of):
             ad,am=p.get("actual_interval_doses"),p.get("actual_interval_mg")
             if isinstance(ad,int) and not isinstance(ad,bool) and number(ad) and number(am):actual=(ad,am)
         if actual is not None:
+            if status in ("taken_as_prescribed","missed"):
+                adherence_numerator+=actual[0];adherence_denominator+=n
             covered.update(days);actual_doses+=actual[0];actual_mg+=actual[1]
             assessed_plan_doses+=n;assessed_plan_mg+=mg;evaluated_intervals+=1
     planned_n=sum(len(v) for v in plans.values())
@@ -141,12 +148,14 @@ def exposure_summary(rows,as_of):
     return {"available":True,"as_of":as_of.isoformat(),"first_documented_on":first.isoformat(),
         "calendar_days":expected_days,"known_schedule_days":len(plans),"unknown_schedule_days":expected_days-len(plans),
         "documented_hold_or_stop_days":hold_days,"documented_prescribed_doses":planned_n,"documented_prescribed_mg":round(planned_mg,3),
-        "documented_missed_doses":known_missed,"documented_missed_mg":round(known_missed_mg,3),
+        "documented_missed_doses":known_missed,"documented_missed_mg":None if missed_mg_incomplete else round(known_missed_mg,3),
         "assessed_days":len(covered),"assessed_intervals":evaluated_intervals,
         "assessed_prescribed_doses":assessed_plan_doses,"assessed_prescribed_mg":round(assessed_plan_mg,3),
         "assessed_actual_doses":actual_doses if evaluated_intervals else None,
         "assessed_actual_mg":round(actual_mg,3) if evaluated_intervals else None,
-        "assessed_dose_adherence_percent":round(actual_doses*100/assessed_plan_doses,2) if assessed_plan_doses else None,
+        "assessed_dose_adherence_percent":round(adherence_numerator*100/adherence_denominator,2) if adherence_denominator else None,
+        "adherence_evaluable_prescribed_doses":adherence_denominator,
+        "adherence_evaluable_taken_doses":adherence_numerator,
         "assessed_mg_exposure_percent":round(actual_mg*100/assessed_plan_mg,2) if assessed_plan_mg else None,
         "complete_documented_coverage":complete,"cumulative_actual_mg":round(actual_mg,3) if complete else None,
         "warnings":sorted(warnings),"note":"Prescription-derived plan and reported exposure only. Unknown intervals are not treated as adherent. Clinician-directed hold/stop days are not scheduled doses. No automatic inference from allocation, dispensing, or protocol duration."}
