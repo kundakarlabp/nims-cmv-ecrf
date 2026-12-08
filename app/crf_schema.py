@@ -406,6 +406,10 @@ CRF_FORMS["D_adherence"]["fields"].update({
     "actual_interval_doses":field("Actual doses taken in assessment period","integer",minimum=0),
     "actual_interval_mg":field("Actual total mg taken in assessment period","number",minimum=0),
 })
+CRF_FORMS["N_laboratory"]["fields"].update({
+    "result_status":field("Investigation status","select",choices=["available","partial","pending","not_done"]),
+    "pending_tests":field("Tests still pending / not done","textarea"),
+})
 CRF_FORMS["Q_visit"]["fields"].update({
     "clinical_status":field("Clinical status","select",choices=["well","symptomatic","not_assessed"]),
     "weight_kg":field("Weight (kg)","number",minimum=0,maximum=300),
