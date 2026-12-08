@@ -397,6 +397,7 @@ CRF_FORMS["D_adherence"]["fields"].update({
     "restart_frequency":field("Restart frequency"),
     "management_plan":field("Management / reassessment plan","textarea"),
     "assessment_source":field("Adherence assessment source","select",choices=["patient_report","pill_count","dispensing_record","clinical_record","multiple","unknown"]),
+    "last_assessed_on":field("Last adherence assessment date","date"),
 })
 CRF_FORMS["Q_visit"]["fields"].update({
     "clinical_status":field("Clinical status","select",choices=["well","symptomatic","not_assessed"]),
@@ -484,6 +485,11 @@ def validate_payload(section:str,payload:dict[str,Any],partial:bool=False)->dict
         start=checked.get("episode_start_on")
         end=checked.get("episode_last_affected_on")
         restart=checked.get("restart_on")
+        assessment=checked.get("last_assessed_on",checked.get("visit_on"))
+        if assessment and any(v and v>assessment for v in (start,end,restart)):
+            raise ValueError("Exposure dates cannot follow the assessment date")
+        if checked.get("last_assessed_on") and checked.get("visit_on") and checked["last_assessed_on"]<checked["visit_on"]:
+            raise ValueError("Last assessment cannot precede original assessment")
         if start and end and end<start:
             raise ValueError("Last affected date precedes first affected date")
         if restart and ((start and restart<start) or (end and restart<end)):
@@ -493,6 +499,10 @@ def validate_payload(section:str,payload:dict[str,Any],partial:bool=False)->dict
                 raise ValueError("Record first affected date, reason and current restart status")
             if checked.get("restart_status")=="restarted" and not restart:
                 raise ValueError("Record actual restart date")
+            if checked.get("restart_status")!="restarted" and restart:
+                raise ValueError("Restart date conflicts with current restart status")
+            if checked.get("exposure_status")=="missed" and not checked.get("miss_pattern"):
+                checked["miss_pattern"]="unknown"
         if checked.get("exposure_status")=="missed" and "missed_doses" in checked and "prescribed_dose_mg" in checked:
             checked["missed_total_mg"]=round(checked["missed_doses"]*checked["prescribed_dose_mg"],2)
     return checked
