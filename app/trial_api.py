@@ -1062,7 +1062,63 @@ def action_worklist(limit:int=Query(default=80,ge=1,le=200),
             add(subject,patient,"SAE reporting check",
                 "Submitted serious adverse event: confirm required reporting and source evidence",
                 "crf",0)
-    rank={"SAE reporting check":0,"Eligibility pending":1,"Enrollment pending":1,
+    # Additional source-derived worklist checks. Never infer toxicity from an
+    # absent test or declare a protocol deviation from a target date alone.
+    from .clinical_insights import lab_trends
+    def permitted(section):
+        return (u.role in FORM_EDITOR.get(section,set()) or
+                (u.pi_authorized and "pi" in FORM_EDITOR.get(section,set())))
+    by_subject={}
+    for entry in crf_rows:
+        if entry.occurred_on<=today and permitted(entry.section):
+            by_subject.setdefault(entry.subject_id,[]).append(entry)
+    scheduled_targets=s.scalars(select(PCRRecord).where(
+        PCRRecord.attempt==1,PCRRecord.target_on<=today)).all()
+    for specimen in scheduled_targets:
+        pair=subjects.get(specimen.subject_id)
+        if not pair or pair[0].status!="enrolled" or not permitted("E_followup"):continue
+        subject,patient=pair
+        rows=by_subject.get(subject.id,[])
+        if not any(e.section=="E_followup" and str(e.payload.get("scheduled_month"))==str(specimen.scheduled_month) for e in rows):
+            add(subject,patient,"Follow-up documentation due",
+                "Month "+str(specimen.scheduled_month)+" target reached; verify actual visit and existing records (not a protocol-window breach)",
+                "course",2,specimen.target_on)
+    for sid,rows in by_subject.items():
+        pair=subjects.get(sid)
+        if not pair or pair[0].status!="enrolled":continue
+        subject,patient=pair
+        for entry in rows:
+            p=entry.payload
+            if entry.section=="D_adherence" and p.get("restart_status")=="ongoing" and p.get("episode_start_on"):
+                add(subject,patient,"Valganciclovir interruption",
+                    "Ongoing documented interruption; review current status and update existing episode",
+                    "course",1)
+        pending={}
+        for entry in sorted(rows,key=lambda e:(e.occurred_on,e.id)):
+            if entry.section!="N_laboratory":continue
+            p=entry.payload
+            reference=p.get("source_reference")
+            if not reference:continue
+            pending[(entry.occurred_on,reference)]=entry
+        for entry in pending.values():
+            if entry.payload.get("result_status") in ("pending","partial"):
+                add(subject,patient,"Investigation pending",
+                    "Dated laboratory record has explicitly pending results; reconcile existing record",
+                    "course",2,entry.occurred_on)
+        trends=lab_trends(rows)
+        thresholds={"anc_per_ul":1500,"platelets_per_ul":50000,"hemoglobin_g_dl":7}
+        for metric,threshold in thresholds.items():
+            series=trends[metric]
+            points=series["points"]
+            if not points:continue
+            latest=points[-1]["on"]
+            same_day=[p for p in points if p["on"]==latest]
+            if any(p["value"]<threshold for p in same_day):
+                detail=series["label"]+" below study screening reference threshold in latest dated result(s); verify current status and clinical significance"
+                if len(same_day)>1:detail+="; same-day samples require reconciliation"
+                add(subject,patient,"Laboratory safety review",detail,"course",1,date.fromisoformat(latest))
+    rank={"SAE reporting check":0,"Valganciclovir interruption":1,"Laboratory safety review":1,
+          "Eligibility pending":1,"Enrollment pending":1,
           "Randomization pending":1,"PCR verification":2,"PCR result pending":2,
           "PCR target":3,"eCRF correction":4,"eCRF review":5}
     actions.sort(key=lambda a:(a["priority"],rank.get(a["category"],6),
