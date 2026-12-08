@@ -2503,7 +2503,7 @@ function renderTrend(series){
   const y=p=>102-82*(p.value-lo)/(hi-lo);
   graph='<svg role="img" aria-label="'+txt(series.label+' over sample dates')+'" viewBox="0 0 320 140" style="width:100%;max-width:420px;height:auto" xmlns="http://www.w3.org/2000/svg">'+
    '<path d="M45 16V102H295" fill="none" stroke="currentColor" opacity=".45"/>'+
-   '<text x="2" y="18" font-size="9" fill="currentColor">'+txt(formatMetric(high))+'</text><text x="2" y="104" font-size="9" fill="currentColor">'+txt(formatMetric(low))+'</text>'+
+   '<text x="2" y="18" font-size="9" fill="currentColor">'+txt(formatMetric(hi))+'</text><text x="2" y="104" font-size="9" fill="currentColor">'+txt(formatMetric(lo))+'</text>'+
    pts.map(p=>'<circle cx="'+x(p).toFixed(2)+'" cy="'+y(p).toFixed(2)+'" r="3.5" fill="#2878ad"><title>'+txt(p.on+' · '+formatMetric(p.value)+' '+series.unit)+'</title></circle>').join('')+
    '<text x="45" y="124" font-size="9" fill="currentColor">'+txt(new Date(minT).toISOString().slice(0,10))+'</text><text x="295" y="124" text-anchor="end" font-size="9" fill="currentColor">'+txt(new Date(maxT).toISOString().slice(0,10))+'</text></svg>';
  }
@@ -2521,8 +2521,8 @@ async function loadClinicalInsights(){
   const e=r.exposure;
   let summary=e?'<h3>Valganciclovir exposure</h3><p class="hint">'+txt(e.note)+'</p>':'';
   if(e?.available){
-   const rows=[['Documented prescribed doses',e.documented_prescribed_doses],['Documented prescribed mg',e.documented_prescribed_mg],['Documented missed doses (reconciled intervals)',e.documented_missed_doses],['Documented missed mg',e.documented_missed_mg],['Assessed actual mg',e.assessed_actual_mg],['Adherence in assessed intervals (%)',e.assessed_dose_adherence_percent],['Cumulative actual mg (complete coverage only)',e.cumulative_actual_mg]];
-   summary+='<p>'+txt(e.first_documented_on)+' to '+txt(e.as_of)+' · '+txt(e.assessed_days)+' of '+txt(e.calendar_days)+' days assessed · '+txt(e.unknown_schedule_days)+' days without reconstructible prescription</p><table><tbody>'+rows.map(([k,v])=>'<tr><td>'+txt(k)+'</td><td>'+txt(formatMetric(v))+'</td></tr>').join('')+'</tbody></table>'+
+   const rows=[['Documented prescribed doses',e.documented_prescribed_doses],['Documented prescribed mg',e.documented_prescribed_mg],['Documented missed doses (reconciled intervals)',e.documented_missed_doses],['Documented missed mg',e.documented_missed_mg],['Assessed actual doses',e.assessed_actual_doses],['Assessed actual mg',e.assessed_actual_mg],['Evaluable adherence doses taken / scheduled',e.adherence_evaluable_prescribed_doses?e.adherence_evaluable_taken_doses+'/'+e.adherence_evaluable_prescribed_doses:null],['Adherence in evaluable intervals (%)',e.assessed_dose_adherence_percent],['Cumulative actual mg (complete coverage only)',e.cumulative_actual_mg]];
+   summary+='<p>'+txt(e.first_documented_on)+' to '+txt(e.as_of)+' · '+txt(e.assessed_days)+' of '+txt(e.calendar_days)+' days assessed · '+txt(e.unknown_schedule_days)+' days without reconstructible prescription</p><table><tbody>'+rows.map(([k,v])=>'<tr><td>'+txt(k)+'</td><td>'+txt(typeof v==='string'?v:formatMetric(v))+'</td></tr>').join('')+'</tbody></table>'+
     (e.warnings?.length?'<ul>'+e.warnings.map(w=>'<li>'+txt(w)+'</li>').join('')+'</ul>':'');
   }
   const series=Object.values(r.trends||{}).map(renderTrend).filter(Boolean);
