@@ -212,6 +212,10 @@ const forms={M_medication:{title:'M. Medication exposure',repeat:'event',supplem
   }),[],'Every page and control ID must be unique; Enrollment must not collide with registry Study ID');
   // Global clinical patient search remains accessible from every tab and
   // resolves one exact record by CR, name or assigned Study ID.
+  await page.fill('#tw-context-find','Synthetic participant');
+  await page.waitForFunction(()=>document.querySelectorAll('#tw-search-suggestions .tw-search-option').length===3);
+  await page.press('#tw-context-find','Enter');
+  assert.equal(await page.inputValue('#tw-context-find'),'Synthetic participant','Ambiguous Enter must not select a patient');
   for(const query of ['TEST-CR-2','Synthetic participant 2','TEST-STUDY-2']){
    await page.fill('#tw-context-find',query);
    await page.waitForFunction(()=>$('tw-context-find-results').querySelector('option[value="TEST-P-2"]'));
@@ -285,7 +289,10 @@ const forms={M_medication:{title:'M. Medication exposure',repeat:'event',supplem
   await page.waitForSelector('#tw-integrated-visit:not(.hide)');
   await page.fill('#tw-integrated-visit [data-bundle-section="Q_visit"] [data-bundle-field="visit_on"]','2026-10-08');
   await page.selectOption('#tw-integrated-visit [data-bundle-field="visit_type"]','outpatient');
+  assert.deepEqual(await page.locator('[data-visit-slot]').evaluateAll(nodes=>nodes.map(node=>node.dataset.visitSlot)),['N_laboratory','M_medication','D_adherence','O_infection','E_followup']);
   await page.getByRole('button',{name:'+ Laboratory results',exact:true}).click();
+  assert.equal(await page.locator('[data-visit-slot="N_laboratory"] [data-bundle-section="N_laboratory"]').count(),1);
+
   await page.fill('#tw-integrated-visit [data-bundle-field="wbc_per_ul"]','4000');
   await page.fill('#tw-integrated-visit [data-bundle-field="neutrophil_percent"]','25');
   assert.match(await page.textContent('#tw-integrated-visit [data-bundle-section="N_laboratory"] .bundle-calculated'),/1000.00/);

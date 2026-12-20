@@ -185,3 +185,28 @@ def test_integrated_visit_atomic_and_retry_safe(fresh_db):
         assert result["payload"]["anc_per_ul"]==2000
         assert result["payload"]["clinical_visit_id"]==saved.json()["entry_id"]
         assert pi.post(base+"/visit-bundle",headers=h,json=dict(data,details=[])).status_code==409
+
+        # Editing an encounter must not destroy its retry fingerprint, and
+        # linked source records retain their original encounter on correction.
+        visit_id=saved.json()["entry_id"]
+        edited=pi.put(f"/api/trial/crf/entries/{visit_id}",headers=h,json={
+            "expected_revision":1,"occurred_on":"2026-10-08",
+            "payload":dict(visit["payload"],clinical_context="Corrected source note"),
+            "reason":"Corrected source note"})
+        assert edited.status_code==200,edited.text
+        assert pi.post(base+"/visit-bundle",headers=h,json=data).json()["already_submitted"] is True
+        lab_edit=pi.put(f"/api/trial/crf/entries/{result['id']}",headers=h,json={
+            "expected_revision":1,"occurred_on":"2026-10-08",
+            "payload":dict(lab["payload"],wbc_per_ul=6000),
+            "reason":"Corrected laboratory report"})
+        assert lab_edit.status_code==200,lab_edit.text
+        corrected=next(row for row in pi.get(base+"/entries").json()["entries"] if row["id"]==result["id"])
+        assert corrected["payload"]["clinical_visit_id"]==visit_id
+        assert corrected["payload"]["anc_per_ul"]==2400
+        wrong_month=dict(visit,payload=dict(visit["payload"],scheduled_month="1"))
+        assessment={"section":"E_followup","occurred_on":"2026-10-08",
+                    "payload":{"scheduled_month":"2","actual_visit_on":"2026-10-08"}}
+        rejected=pi.post(base+"/visit-bundle",headers=h,json={
+            "request_id":"synthetic-mismatched-month","visit":wrong_month,"details":[assessment]})
+        assert rejected.status_code==422,rejected.text
+        assert len(pi.get(base+"/entries").json()["entries"])==2

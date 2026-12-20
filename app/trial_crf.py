@@ -387,6 +387,12 @@ def submit_visit_bundle(subject_id:int,data:VisitBundleIn,
             raise HTTPException(422,"Existing entry updates are limited to revision-checked adherence episodes")
         if detail.existing_entry_id is None and detail.expected_revision is not None:
             raise HTTPException(422,"Revision supplied without an existing entry")
+    # A scheduled assessment and its encounter must agree when both specify
+    # a month. Unscheduled visits may still link an explicitly chosen assessment.
+    month=data.visit.payload.get("scheduled_month")
+    for detail in data.details:
+        if detail.section=="E_followup" and month is not None and str(detail.payload.get("scheduled_month"))!=str(month):
+            raise HTTPException(422,"Protocol follow-up month must match the clinical visit")
     # Serialize same-subject submissions on PostgreSQL; database uniqueness is the retry backstop.
     s.scalar(select(TrialSubject).where(TrialSubject.id==subject.id).with_for_update())
     key="VISIT-"+data.request_id
@@ -506,12 +512,21 @@ def edit_crf(entry_id:int,data:CRFEditIn,
     if not row:raise HTTPException(404)
     allow_write(u,row.section);subject=find_subject(s,row.subject_id)
     if row.revision!=data.expected_revision:raise HTTPException(409,"Revision conflict")
-    checked=validate_crf(row.section,data.payload)
+    # Corrections cannot detach records from their encounter or discard
+    # immutable request provenance. A separate audited relink operation is needed.
+    original_link=row.payload.get("clinical_visit_id")
+    if original_link is not None and data.payload.get("clinical_visit_id", original_link)!=original_link:
+        raise HTTPException(422,"Cannot change the original clinical encounter")
+    payload=dict(data.payload)
+    if original_link is not None:payload["clinical_visit_id"]=original_link
+    checked=validate_crf(row.section,payload)
     enforce_source_date(row.section,checked,data.occurred_on)
     if occurrence_for(row.section,checked)!=row.occurrence_key and CRF_FORMS[row.section]["repeat"]!="event":
         raise HTTPException(422,"Cannot change a submitted visit month or form identity")
     enforce_record_date(subject,data.occurred_on,row.section)
     checked=enrich_from_sources(s,subject,row.section,checked)
+    for key in ("_bundle_digest","_last_assessment_visit_id"):
+        if key in row.payload:checked[key]=row.payload[key]
     old=as_dict(row)
     changed=s.execute(update(TrialCRFEntry).where(
         TrialCRFEntry.id==entry_id,TrialCRFEntry.revision==data.expected_revision)

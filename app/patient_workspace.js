@@ -1051,8 +1051,13 @@ searchInput.addEventListener('input',()=>{visibleSuggestionRequest++;drawSuggest
 searchInput.addEventListener('keydown',event=>{
  if(event.key==='Escape'){suggestions.hidden=true;searchHeader.classList.remove('tw-searching');}
  if(event.key==='Enter'){
-  const first=suggestions.querySelector('.tw-search-option');
-  if(first){event.preventDefault();first.click();}
+  const matches=suggestions.querySelectorAll('.tw-search-option');
+  if(matches.length){
+   event.preventDefault();
+   // Ambiguous names must be resolved explicitly, never by list order.
+   if(matches.length===1&&!suggestions.hidden)matches[0].click();
+   else if(!suggestions.hidden)matches[0].focus();
+  }
  }
 });
 searchInput.addEventListener('blur',()=>{setTimeout(()=>{
