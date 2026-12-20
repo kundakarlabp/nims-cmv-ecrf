@@ -2248,7 +2248,7 @@ tab=async function(name){
 };
 
 /* One encounter composer; existing source records remain authoritative. */
-let bundleSchema={},bundle=null,bundleTimer=null,bundleSaving=Promise.resolve(),bundleBusy=false;
+let bundleSchema={},bundle=null,bundleTimer=null,bundleSaving=Promise.resolve(),bundleBusy=false,bundleOpenRequest=0;
 const editor=$('tw-integrated-visit');
 const visitLabels={Q_visit:'Clinical assessment',N_laboratory:'Laboratory results',M_medication:'Medication change',D_adherence:'Valganciclovir adherence / exposure',E_followup:'Protocol follow-up',O_infection:'Infection',H_adverse_event:'Adverse event',I_clinical_outcome:'Graft / clinical outcome'};
 const dateKeys={Q_visit:'visit_on',N_laboratory:'sample_on',M_medication:'start_on',D_adherence:'visit_on',E_followup:'actual_visit_on',O_infection:'onset_on',H_adverse_event:'onset_on',I_clinical_outcome:'outcome_on'};
@@ -2312,7 +2312,7 @@ function addBundleBlock(section,payload={},existing=null){
  if(section!=='Q_visit'){const button=document.createElement('button');button.type='button';button.className='secondary';button.textContent='Remove unsaved item';button.onclick=()=>{block.remove();markBundleDirty();};block.appendChild(button);}
  const slot=editor.querySelector('[data-visit-slot="'+section+'"]');
  (slot?.querySelector('.bundle-records')||$('tw-bundle-blocks')).appendChild(block);applyBundleRules(block);
- if(section==='E_followup'){
+ if(section==='E_followup'&&!bundle?.edit){
   const select=block.querySelector('[data-bundle-field="scheduled_month"]'),pcr=block.querySelector('[data-bundle-field="pcr_specimen_code"]'),sid=bundle?.sid;
   async function linkSpecimen(){
    if(!select?.value||!pcr||!sid)return;
@@ -2324,7 +2324,7 @@ function addBundleBlock(section,payload={},existing=null){
   if(select)select.addEventListener('change',()=>{void task('tw-course-status',linkSpecimen);});
   if(!payload.pcr_specimen_code)void task('tw-course-status',linkSpecimen);
  }
- if(section==='N_laboratory'){
+ if(section==='N_laboratory'&&!bundle?.edit){
   const button=document.createElement('button');button.type='button';button.className='secondary';button.textContent='Review renal-adjusted dose';
   button.onclick=()=>{void task('tw-course-status',async()=>{await saveBundleDraft();await tab('dose');});};block.appendChild(button);
  }
@@ -2346,27 +2346,47 @@ function collectBundle(){
  });
  return {request_id:bundle.id,visit:entries[0],details:entries.slice(1)};
 }
-function markBundleDirty(){if(!bundle)return;bundle.dirty=true;clearTimeout(bundleTimer);bundleTimer=setTimeout(()=>{if(visitDate())void saveBundleDraft().catch(e=>error('tw-course-status',e));},1000);}
+function markBundleDirty(){if(!bundle)return;bundle.dirty=true;if(bundle.edit)return;clearTimeout(bundleTimer);bundleTimer=setTimeout(()=>{if(visitDate())void saveBundleDraft().catch(e=>error('tw-course-status',e));},1000);}
 async function saveBundleDraft(){
  clearTimeout(bundleTimer);
  const state=bundle;if(bundleBusy)throw Error('Visit submission in progress');if(!state)return bundleSaving;
+ if(state.edit){if(state.dirty)throw Error('Save or cancel the encounter correction before leaving.');return;}
  bundleSaving=bundleSaving.catch(()=>{}).then(async()=>{
   if(bundle!==state||!state.dirty)return;
   const data=collectBundle();state.dirty=false;
-  try{const result=await api('/api/trial/crf/subjects/'+state.sid+'/drafts/Q_visit',{method:'PUT',body:JSON.stringify({occurrence_key:'BUNDLE',occurred_on:data.visit.occurred_on,payload:data,expected_revision:state.rev})});
-   if(bundle===state){state.rev=result.revision;$('tw-bundle-draft-state').textContent='Private draft saved';}
+  try{const result=await api('/api/trial/crf/subjects/'+state.sid+'/drafts/Q_visit',{method:'PUT',body:JSON.stringify({occurrence_key:state.key,occurred_on:data.visit.occurred_on,payload:data,expected_revision:state.rev})});
+   if(bundle===state){state.rev=result.revision;$('tw-bundle-draft-state').textContent='Private draft saved';void refreshVisitDrafts(state.sid);}
   }catch(e){state.dirty=true;throw e;}
  });
  return bundleSaving;
 }
-async function openIntegratedVisit(){
+async function refreshVisitDrafts(sid=participantSubject){
+ const node=$('tw-visit-drafts');if(!node||!sid)return;
+ try{
+  const result=await api('/api/trial/crf/subjects/'+sid+'/visit-drafts');
+  if(sid!==participantSubject||!node.isConnected)return;
+  node.replaceChildren();
+  for(const draft of result.drafts||[]){
+   const button=document.createElement('button');button.type='button';button.className='secondary';
+   button.dataset.visitDraft=draft.occurrence_key;
+   button.textContent='Resume '+draft.occurred_on+' '+(draft.visit_type||'visit').replaceAll('_',' ');
+   node.appendChild(button);
+  }
+ }catch(e){if(sid===participantSubject&&node.isConnected)node.textContent='Draft list unavailable. Refresh clinical timeline to retry.';}
+}
+async function openIntegratedVisit(key=null){
  if(!participantSubject||!participantContext?.subject?.enrolled_on)throw Error('Select an enrolled participant');
- if(bundle?.sid===participantSubject){editor.scrollIntoView({block:'start'});return;}
- const sid=participantSubject,result=await api('/api/trial/crf/subjects/'+sid+'/drafts/Q_visit?occurrence_key=BUNDLE');
- if(sid!==participantSubject||activeTab!=='course')return;
+ if(bundle?.sid===participantSubject&&key&&bundle.key===key){editor.scrollIntoView({block:'start'});return;}
+ const sid=participantSubject,request=++bundleOpenRequest;
+ await saveBundleDraft();
+ if(sid!==participantSubject||request!==bundleOpenRequest)return;
+ const result=key?await api('/api/trial/crf/subjects/'+sid+'/drafts/Q_visit?occurrence_key='+encodeURIComponent(key)):{draft:null};
+ if(sid!==participantSubject||activeTab!=='course'||request!==bundleOpenRequest)return;
+ if(key&&!result.draft){await refreshVisitDrafts(sid);throw Error('Draft was removed; refresh the visit list.');}
  resetBundle();const draft=result.draft?.payload;
- bundle={sid,id:draft?.request_id||Array.from(crypto.getRandomValues(new Uint8Array(16)),n=>n.toString(16).padStart(2,'0')).join(''),rev:result.draft?.revision??null,dirty:false,nextSequence:0,historyRequest:0};
- editor.innerHTML='<h2>Clinical visit · single entry</h2><p class="hint">Record only relevant source facts; add more results or medication changes within this visit. No prescription is created.</p><div id="tw-bundle-blocks"></div><div id="tw-bundle-add"></div><p id="tw-bundle-draft-state" class="hint"></p><button type="button" id="tw-bundle-draft" class="secondary">Save draft</button> <button type="button" id="tw-bundle-submit">Save visit</button> <button type="button" id="tw-bundle-close" class="secondary">Close editor</button>';
+ const id=draft?.request_id||Array.from(crypto.getRandomValues(new Uint8Array(16)),n=>n.toString(16).padStart(2,'0')).join('');
+ bundle={sid,id,key:key||'V-'+id,rev:result.draft?.revision??null,dirty:false,nextSequence:0,historyRequest:0};
+ editor.innerHTML='<h2>Clinical visit · single entry</h2><p class="hint">Record only relevant source facts; add more results or medication changes within this visit. No prescription is created.</p><div id="tw-bundle-blocks"></div><div id="tw-bundle-add"></div><p id="tw-bundle-draft-state" class="hint"></p><button type="button" id="tw-bundle-draft" class="secondary">Save draft</button> <button type="button" id="tw-bundle-submit">Save visit</button> <button type="button" id="tw-bundle-close" class="secondary">Close editor</button> <button type="button" id="tw-bundle-discard" class="secondary">Discard draft</button>';
  addBundleBlock('Q_visit',draft?.visit?.payload||{});
  // Stable clinical order, inline repeatable entry controls, no tab changes.
  for(const section of ['N_laboratory','M_medication','D_adherence','O_infection','H_adverse_event','I_clinical_outcome','E_followup']){
@@ -2375,6 +2395,7 @@ async function openIntegratedVisit(){
   const heading=document.createElement('h3');heading.textContent=visitLabels[section];slot.appendChild(heading);
   if(section==='M_medication')slot.insertAdjacentHTML('beforeend','<div id="tw-bundle-regimen"></div><button type="button" id="tw-bundle-regimen-refresh" class="secondary">Refresh previous medication records</button>');
   if(section==='D_adherence')slot.insertAdjacentHTML('beforeend','<div id="tw-bundle-adherence"></div>');
+  if(['O_infection','H_adverse_event'].includes(section))slot.insertAdjacentHTML('beforeend','<div data-previous-events="'+section+'"></div>');
   const records=document.createElement('div');records.className='bundle-records';slot.appendChild(records);
   const btn=document.createElement('button');btn.type='button';btn.className='secondary';btn.textContent='+ '+visitLabels[section];btn.onclick=()=>{
    if(section==='E_followup'&&editor.querySelector('[data-bundle-section="E_followup"]'))return;
@@ -2387,6 +2408,28 @@ async function openIntegratedVisit(){
   const request=++state.historyRequest;
   const current=()=>bundle===state&&request===state.historyRequest&&day===visitDate();
   if(node)node.textContent='Loading medication history…';
+  const eventNodes=[...editor.querySelectorAll('[data-previous-events]')];
+  if(eventNodes.length){
+   eventNodes.forEach(el=>el.textContent='Loading previously documented events…');
+   void (async()=>{
+    try{
+     const r=await api('/api/trial/crf/subjects/'+sid+'/events-as-of?as_of='+encodeURIComponent(day));
+     if(!current())return;
+     for(const el of eventNodes){
+      if(!el.isConnected)continue;
+      el.replaceChildren();
+      const records=(r.records||[]).filter(row=>row.section===el.dataset.previousEvents);
+      if(records.length){
+       const hint=document.createElement('p');hint.className='hint';hint.textContent=r.note;el.appendChild(hint);
+      }
+      for(const row of records){
+       const record=document.createElement('p');record.textContent=[row.occurred_on,row.payload.ae_term||row.payload.syndrome,row.payload.outcome].filter(Boolean).join(' · ').replaceAll('_',' ');
+       el.appendChild(record);
+      }
+     }
+    }catch(e){if(current())eventNodes.forEach(el=>el.textContent='Previous events unavailable; refresh the visit history.');}
+   })();
+  }
   if($('tw-bundle-adherence')&&bundleSchema.D_adherence&&crfEditable.D_adherence.includes($('currentRole').textContent.trim())){
    const adherence=$('tw-bundle-adherence');adherence.textContent='Checking ongoing interruptions…';
    try{
@@ -2431,16 +2474,71 @@ async function openIntegratedVisit(){
   }
   await saveBundleDraft();resetBundle();
  });};
+ $('tw-bundle-discard').onclick=()=>{void task('tw-course-status',async()=>{
+  if(bundleBusy||!confirm('Discard only this unsaved visit draft?'))return;
+  clearTimeout(bundleTimer);const state=bundle;
+  await bundleSaving.catch(()=>{});
+  if(bundle!==state)return;
+  if(state.rev!==null)await api('/api/trial/crf/subjects/'+sid+'/drafts/Q_visit?occurrence_key='+encodeURIComponent(state.key)+'&expected_revision='+state.rev,{method:'DELETE'});
+  resetBundle();await refreshVisitDrafts(sid);
+ });};
  $('tw-bundle-draft').onclick=()=>{void task('tw-course-status',async()=>{await saveBundleDraft();notify('tw-course-status','Private draft saved.');});};
  $('tw-bundle-submit').onclick=()=>{void task('tw-course-status',async()=>{
   if(bundleBusy)return;await saveBundleDraft();if(bundleBusy)return;const data=collectBundle(),state=bundle;bundleBusy=true;editor.inert=true;$('tw-bundle-submit').disabled=true;
   try{
    const result=await api('/api/trial/crf/subjects/'+sid+'/visit-bundle',{method:'POST',body:JSON.stringify(data)});
-   if(state.rev!==null){try{await api('/api/trial/crf/subjects/'+sid+'/drafts/Q_visit?occurrence_key=BUNDLE&expected_revision='+state.rev,{method:'DELETE'});}catch(e){notify('tw-course-status','Visit saved; draft cleanup failed: '+e.message);}}
+   if(state.rev!==null){try{await api('/api/trial/crf/subjects/'+sid+'/drafts/Q_visit?occurrence_key='+encodeURIComponent(state.key)+'&expected_revision='+state.rev,{method:'DELETE'});}catch(e){notify('tw-course-status','Visit saved; draft cleanup failed: '+e.message);}}
    resetBundle();await loadClinicalCourse();notify('tw-course-status','Visit #'+result.entry_id+' saved with linked records; source review pending.');
   }finally{bundleBusy=false;editor.inert=false;if($('tw-bundle-submit'))$('tw-bundle-submit').disabled=false;}
  });};
  editor.classList.remove('hide');editor.scrollIntoView({block:'start'});if(visitDate())void task('tw-course-status',previous);
+}
+
+async function openEncounterCorrection(visitId){
+ const sid=participantSubject,request=++bundleOpenRequest;
+ await saveBundleDraft();
+ if(sid!==participantSubject||request!==bundleOpenRequest)return;
+ const data=await api('/api/trial/crf/subjects/'+sid+'/visits/'+visitId+'/edit');
+ if(sid!==participantSubject||activeTab!=='course'||request!==bundleOpenRequest)return;
+ resetBundle();
+ bundle={sid,edit:true,dirty:false,nextSequence:0};
+ const state=bundle;
+ editor.innerHTML='<h2>Edit clinical encounter</h2><p class="hint">Correct the relevant fields, then save all changes together. Existing records and omitted fields are preserved.</p><div id="tw-bundle-blocks"></div><label>Reason for correction<textarea id="tw-encounter-reason" rows="2"></textarea></label><button id="tw-encounter-save" type="button">Save corrections</button> <button id="tw-encounter-cancel" type="button" class="secondary">Cancel</button>';
+ const rows=new Map();
+ for(const row of data.records||[]){
+  if(!bundleSchema[row.section]||!crfEditable[row.section]?.includes($('currentRole').textContent.trim()))continue;
+  addBundleBlock(row.section,row.payload);
+  const block=$('tw-bundle-blocks').lastElementChild;
+  if(!block)continue;
+  block.querySelectorAll('button').forEach(b=>b.remove());
+  const original=new Map([...block.querySelectorAll('[data-bundle-field]')].map(el=>[el.dataset.bundleField,el.value]));
+  rows.set(block,{row,original});
+ }
+ editor.oninput=e=>{if(bundle===state){state.dirty=true;const block=e.target.closest('[data-bundle-section]');if(block)applyBundleRules(block);}};
+ editor.onchange=null;
+ $('tw-encounter-cancel').onclick=()=>{if(!state.dirty||confirm('Discard unsaved corrections?'))resetBundle();};
+ $('tw-encounter-save').onclick=()=>{void task('tw-course-status',async()=>{
+  if(bundle!==state||bundleBusy)return;
+  const reason=value('tw-encounter-reason');if(reason.length<8)throw Error('Enter a short reason for the correction.');
+  const records=[];
+  for(const [block,{row,original}] of rows){
+   const changes={};
+   for(const el of block.querySelectorAll('[data-bundle-field]')){
+    const key=el.dataset.bundleField;
+    if(el.value===original.get(key))continue;
+    const info=bundleSchema[row.section].fields[key];
+    changes[key]=el.value.trim()===''?null:['number','integer'].includes(info.type)?Number(el.value):el.value.trim();
+   }
+   if(Object.keys(changes).length)records.push({entry_id:row.id,expected_revision:row.revision,changes});
+  }
+  if(!records.length){resetBundle();return;}
+  bundleBusy=true;editor.inert=true;
+  try{
+   await api('/api/trial/crf/subjects/'+sid+'/visits/'+visitId+'/edit',{method:'PUT',body:JSON.stringify({visit_revision:data.visit_revision,reason,records})});
+   resetBundle();await loadClinicalCourse();notify('tw-course-status','Encounter corrections saved.');
+  }finally{bundleBusy=false;editor.inert=false;}
+ });};
+ editor.classList.remove('hide');editor.scrollIntoView({block:'start'});
 }
 
 function clinicalReadableSource(value,depth=0){
@@ -2493,7 +2591,7 @@ async function loadClinicalCourse(earlier=false){
   ];
   bundleSchema=schema.forms;
   actions.innerHTML=(schema.forms.Q_visit&&crfEditable.Q_visit.includes(roleNow)?
-   '<button type="button" data-course-form="Q_visit">+ New clinical visit</button>':'')+groups.map(([label,keys,open])=>{
+   '<button type="button" data-course-form="Q_visit">+ New clinical visit</button><div id="tw-visit-drafts" class="tw-course-group-actions"></div>':'')+groups.map(([label,keys,open])=>{
    const buttons=keys.filter(key=>schema.forms[key]).map(key=>
     '<button class="secondary" data-course-form="'+txt(key)+'">'+
       txt(schema.forms[key].title)+'</button>').join('');
@@ -2501,6 +2599,7 @@ async function loadClinicalCourse(earlier=false){
     '<summary>'+txt(label)+'</summary><div class="tw-course-group-actions">'+buttons+
     '</div></details>':'';
   }).join('');
+  void refreshVisitDrafts(sid);
  }else{
   actions.innerHTML='<div class="tw-course-warning">The clinical entry menu could not load. '+
     'Existing records may still be available. <button class="secondary" type="button" '+
@@ -2546,7 +2645,7 @@ async function loadClinicalCourse(earlier=false){
     schemaResult.status==='fulfilled'&&schemaResult.value.forms[section]).map(([section,label])=>
     '<button type="button" class="secondary" data-visit-id="'+visit.id+'" data-visit-section="'+section+'">'+txt(label)+'</button>').join('');
   return '<section class="study-card" data-clinical-visit="'+visit.id+'"><h3>'+txt(visit.occurred_on)+' · '+txt(visit.payload.visit_type.replaceAll('_',' '))+
-   ' · Visit #'+visit.id+'</h3>'+(visit.payload.clinical_context?'<p>'+txt(visit.payload.clinical_context)+'</p>':'')+renderCard(visit)+'<div class="tw-course-group-actions">'+buttons+'</div>'+
+   ' · Visit #'+visit.id+'</h3>'+(visit.payload.clinical_context?'<p>'+txt(visit.payload.clinical_context)+'</p>':'')+renderCard(visit)+(crfEditable.Q_visit.includes(role)?'<button type="button" data-encounter-edit="'+visit.id+'">Edit encounter</button>':'')+'<details><summary>Add a missing record to this visit</summary><div class="tw-course-group-actions">'+buttons+'</div></details>'+
    (schemaResult.status==='fulfilled'&&schemaResult.value.forms.M_medication?'<details><summary>Medication reconciliation · previous documented regimen</summary><button type="button" class="secondary" data-med-reconcile="'+visit.id+'">Review recorded doses</button><div data-med-summary="'+visit.id+'"></div></details>':'')+
    children.map(renderCard).join('')+'</section>';
  }).join('');
@@ -2562,6 +2661,8 @@ async function loadClinicalCourse(earlier=false){
 $('tw-course-records').addEventListener('click',event=>{
  if(event.target.closest('[data-course-retry]'))
   void task('tw-course-status',()=>loadClinicalCourse());
+ const encounter=event.target.closest('[data-encounter-edit]');
+ if(encounter){void task('tw-course-status',()=>openEncounterCorrection(Number(encounter.dataset.encounterEdit)));return;}
  const reconcile=event.target.closest('[data-med-reconcile]');
  if(reconcile){
   const visit=courseEntryIndex.get(Number(reconcile.dataset.medReconcile));
@@ -2628,8 +2729,10 @@ $('tw-course-actions').addEventListener('click',event=>{
   void task('tw-course-status',()=>loadClinicalCourse());
 });
 
-$('tw-course-actions').onclick=e=>{const button=e.target.closest('[data-course-form]');if(!button)return;
- if(button.dataset.courseForm==='Q_visit'){void task('tw-course-status',openIntegratedVisit);return;}
+$('tw-course-actions').onclick=e=>{
+ const draft=e.target.closest('[data-visit-draft]');if(draft){void task('tw-course-status',()=>openIntegratedVisit(draft.dataset.visitDraft));return;}
+ const button=e.target.closest('[data-course-form]');if(!button)return;
+ if(button.dataset.courseForm==='Q_visit'){void task('tw-course-status',()=>openIntegratedVisit());return;}
  void task('tw-course-status',async()=>{await tab('crf');if(activeTab!=='crf')return;
   $('tw-crf-section').value=button.dataset.courseForm;crfRender();await populateCrfLinkedIdentifiers();await crfRestoreDraft();await loadCrfEntries();});
 };
