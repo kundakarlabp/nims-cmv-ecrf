@@ -149,8 +149,15 @@ const forms={M_medication:{title:'M. Medication exposure',repeat:'event',supplem
     if(holdOldPCR&&sid===1){holdOldPCR=false;await new Promise(resolve=>{releaseOldPCR=resolve;});}
    }else if(p==='/api/trial/crf/schema')result={forms};
    else if(p.endsWith('/visits/223/medications'))result={visit_id:223,records:[{occurred_on:'2026-10-03',review_status:'verified',payload:{drug:'prednisolone',record_type:'prescribed',dose_per_administration:20,dose_unit:'mg',frequency:'once_daily'}}],note:'Recorded regimen only'};
-   else if(p.includes('/drafts/')){
-    const key=p+'?occurrence_key='+(url.searchParams.get('occurrence_key')||'NEW');
+   else if(p.endsWith('/visit-drafts')){
+    result={drafts:[...drafts.entries()].filter(([key])=>key.startsWith(p.replace('/visit-drafts','/drafts/Q_visit')+'?')).map(([,draft])=>({...draft,visit_type:draft.payload?.visit?.payload?.visit_type}))};
+   }else if(p.endsWith('/visits/223/edit')){
+    if(method==='PUT'){writes.push({p,body:route.request().postDataJSON()});result={entry_id:223};}
+    else result={visit_revision:1,records:[
+     {id:223,section:'Q_visit',revision:1,payload:{visit_on:'2026-10-04',visit_type:'outpatient',clinical_context:'First encounter'}},
+     {id:222,section:'M_medication',revision:1,payload:{start_on:'2026-10-04',source_reference:'TEST-DIRECT-EDIT',drug:'mycophenolate_sodium',dose_per_administration:360,clinical_visit_id:223}}]};
+   }else if(p.includes('/drafts/')){
+    const key=p+'?occurrence_key='+(url.searchParams.get('occurrence_key')||(method==='PUT'?route.request().postDataJSON().occurrence_key:null)||'NEW');
     if(method==='PUT'){const body=route.request().postDataJSON();writes.push({p,body});
       const revision=(drafts.get(key)?.revision||0)+1;drafts.set(key,{...body,revision});result={revision};}
     else if(method==='DELETE'){drafts.delete(key);result={ok:true};}
@@ -296,6 +303,16 @@ const forms={M_medication:{title:'M. Medication exposure',repeat:'event',supplem
   await page.fill('#tw-integrated-visit [data-bundle-field="wbc_per_ul"]','4000');
   await page.fill('#tw-integrated-visit [data-bundle-field="neutrophil_percent"]','25');
   assert.match(await page.textContent('#tw-integrated-visit [data-bundle-section="N_laboratory"] .bundle-calculated'),/1000.00/);
+  await page.click('#tw-bundle-draft');
+  await page.waitForSelector('[data-visit-draft]');
+  await page.click('[data-course-form="Q_visit"]');
+  await page.waitForFunction(()=>document.querySelector('#tw-integrated-visit [data-bundle-field="visit_on"]').value==='');
+  await page.fill('#tw-integrated-visit [data-bundle-field="visit_on"]','2026-10-09');
+  await page.selectOption('#tw-integrated-visit [data-bundle-field="visit_type"]','outpatient');
+  await page.click('#tw-bundle-draft');
+  await page.waitForFunction(()=>document.querySelectorAll('[data-visit-draft]').length===2);
+  await page.getByRole('button',{name:'Resume 2026-10-08 outpatient',exact:true}).click();
+  await page.waitForFunction(()=>document.querySelector('#tw-integrated-visit [data-bundle-field="wbc_per_ul"]')?.value==='4000');
   await page.click('#tw-bundle-submit');
   await page.waitForFunction(()=>$('tw-integrated-visit').classList.contains('hide'));
   const savedBundle=writes.find(x=>x.p==='/api/trial/crf/subjects/2/visit-bundle');
@@ -303,6 +320,15 @@ const forms={M_medication:{title:'M. Medication exposure',repeat:'event',supplem
   assert.equal(savedBundle.body.details[0].payload.wbc_per_ul,4000);
   assert.equal(savedBundle.body.details[0].payload.anc_per_ul,undefined,'Calculated count is derived by server');
   assert.equal(savedBundle.body.visit.payload.visit_on,'2026-10-08');
+  await page.click('[data-encounter-edit="223"]');
+  await page.waitForSelector('#tw-encounter-save');
+  await page.fill('#tw-integrated-visit [data-bundle-section="Q_visit"] [data-bundle-field="clinical_context"]','Corrected review');
+  await page.fill('#tw-integrated-visit [data-bundle-section="M_medication"] [data-bundle-field="dose_per_administration"]','720');
+  await page.fill('#tw-encounter-reason','Corrected recorded source');
+  await page.click('#tw-encounter-save');
+  await page.waitForFunction(()=>$('tw-integrated-visit').classList.contains('hide'));
+  const editedEncounter=writes.find(x=>x.p.endsWith('/visits/223/edit'));
+  assert.deepEqual(editedEncounter.body.records.map(r=>r.changes),[{clinical_context:'Corrected review'},{dose_per_administration:720}]);
   await page.locator('[data-clinical-visit="223"] summary').filter({hasText:'Medication reconciliation'}).click();
   await page.click('[data-med-reconcile="223"]');
   await page.waitForFunction(()=>document.querySelector('[data-med-summary="223"]').textContent.includes('prednisolone'));

@@ -9,9 +9,14 @@ This is an engineering audit, not an approved protocol amendment.
 - Ambiguous registry searches require an explicit selection instead of accepting the first result on Enter.
 - Existing routes, permissions, tables, approvals, clinical records and allocation handling remain unchanged.
 
+## Iteration 2 — patient workflow
+- Independent private visit drafts use existing draft rows and stable request keys; old BUNDLE drafts remain resumable. Identical saves can be safely retried. Explicit resume and discard; no schema migration.
+- Saved encounters can be corrected in one inline editor, using revision-checked atomic edits of changed linked records and one correction reason. Historical fields not changed by the editor remain intact. Existing single-record actions remain for additions and specialised data.
+- The new-visit editor shows previously recorded infections and adverse events without documented resolution by the encounter date. This is context, not an inferred active diagnosis.
+- Correction edits are not autosaved; save or cancel before leaving. Follow-up event reassessment, canonical PCR result and renal-dose screens are not yet fully consolidated.
+
 ## Remaining scope (not claimed complete)
-- Legacy DOM relocation/hidden forms require rendered parity checks before deletion. Keep historical single-form editing until revision-checked atomic encounter editing exists.
-- Single private BUNDLE slot remains. Add named drafts with unique request IDs, revision-checked saves and explicit resume/delete.
+- Legacy DOM relocation/hidden forms require rendered parity checks before deletion. Keep historical single-form editing for specialised records and late additions.
 - Extend active-event reassessment beyond adherence using separately dated assessments linked to original episodes; preserve onset and audit history.
 - Integrate canonical PCR and renal dose review without copying independent editable results or prescribing automatically.
 - Reconcile task centre, surveillance, data-quality queries, blinded endpoint adjudication, final sign-off, de-identified exports and lock/reopen authority against current approved protocol and role delegation.

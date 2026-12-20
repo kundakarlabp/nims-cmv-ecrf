@@ -170,6 +170,18 @@ def test_integrated_visit_atomic_and_retry_safe(fresh_db):
             "occurrence_key":"BUNDLE","occurred_on":"2026-10-08","payload":data})
         assert draft.status_code==200,draft.text
         assert pi.get(base+"/drafts/Q_visit?occurrence_key=BUNDLE").json()["draft"]["payload"]==data
+        other=dict(data,request_id="synthetic-test-bundle-002")
+        other_key="V-"+other["request_id"]
+        other_draft={"occurrence_key":other_key,"occurred_on":"2026-10-08","payload":other}
+        first=pi.put(base+"/drafts/Q_visit",headers=h,json=other_draft)
+        assert first.status_code==200,first.text
+        replay=pi.put(base+"/drafts/Q_visit",headers=h,json=other_draft)
+        assert replay.status_code==200 and replay.json()["revision"]==1
+        assert {d["occurrence_key"] for d in pi.get(base+"/visit-drafts").json()["drafts"]}=={"BUNDLE",other_key}
+        assert pi.put(base+"/drafts/Q_visit",headers=h,json=dict(other_draft,occurrence_key="V-wrong")).status_code==422
+        assert pi.delete(base+"/drafts/Q_visit?occurrence_key="+other_key+"&expected_revision=1",headers=h).status_code==200
+        assert len(pi.get(base+"/visit-drafts").json()["drafts"])==1
+
         invalid=dict(lab,payload=dict(lab["payload"],neutrophil_percent=150))
         bad=pi.post(base+"/visit-bundle",headers=h,json=dict(data,details=[lab,invalid]))
         assert bad.status_code==422,bad.text
@@ -210,3 +222,33 @@ def test_integrated_visit_atomic_and_retry_safe(fresh_db):
             "request_id":"synthetic-mismatched-month","visit":wrong_month,"details":[assessment]})
         assert rejected.status_code==422,rejected.text
         assert len(pi.get(base+"/entries").json()["entries"])==2
+
+        # Whole encounter correction: one bad child rolls back the visit correction.
+        endpoint=base+f"/visits/{visit_id}/edit"
+        loaded=pi.get(endpoint).json()
+        assert {r["id"] for r in loaded["records"]}=={visit_id,result["id"]}
+        corrections={"visit_revision":2,"reason":"Corrected source documentation","records":[
+            {"entry_id":visit_id,"expected_revision":2,"changes":{"clinical_context":"Revised review"}},
+            {"entry_id":result["id"],"expected_revision":1,"changes":{"wbc_per_ul":7000}}]}
+        assert pi.put(endpoint,headers=h,json=corrections).status_code==409
+        assert pi.get(endpoint).json()["visit_revision"]==2
+        corrections["records"][1]["expected_revision"]=2
+        ok=pi.put(endpoint,headers=h,json=corrections)
+        assert ok.status_code==200,ok.text
+        latest=pi.get(endpoint).json()["records"]
+        assert next(r for r in latest if r["id"]==visit_id)["payload"]["clinical_context"]=="Revised review"
+        updated=next(r for r in latest if r["id"]==result["id"])
+        assert updated["payload"]["anc_per_ul"]==2800
+        assert updated["payload"]["clinical_visit_id"]==visit_id
+        assert updated["payload"]["source_reference"]=="TEST-LAB"
+        assert pi.put(endpoint,headers=h,json=corrections).status_code==409
+        assert pi.post(base+"/visit-bundle",headers=h,json=data).json()["already_submitted"] is True
+        infection={"section":"O_infection","occurred_on":"2026-10-08","payload":{
+            "onset_on":"2026-10-08","syndrome":"urinary_tract","certainty":"suspected",
+            "infection_category":"bacterial","source_reference":"TEST-EVENT",
+            "resolved_on":"2026-10-10"}}
+        event=pi.post(base+"/entries",headers=h,json=infection)
+        assert event.status_code==200,event.text
+        prior=pi.get(base+"/events-as-of?as_of=2026-10-09").json()
+        assert [r["id"] for r in prior["records"]]==[event.json()["entry_id"]]
+        assert pi.get(base+"/events-as-of?as_of=2026-10-10").json()["records"]==[]

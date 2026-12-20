@@ -258,6 +258,19 @@ class CRFDraftInput(BaseModel):
     occurrence_key:str=Field(default="NEW",min_length=1,max_length=60)
     expected_revision:int|None=Field(default=None,ge=1)
 
+def bundle_draft_key(key):
+    return key=="BUNDLE" or key.startswith("V-")
+
+@router.get("/subjects/{subject_id}/visit-drafts")
+def list_visit_drafts(subject_id:int,u:AuthContext=Depends(current),s:Session=Depends(db)):
+    allow_write(u,"Q_visit");subject=find_subject(s,subject_id)
+    rows=s.scalars(select(TrialCRFDraft).where(
+        TrialCRFDraft.user_id==u.user_id,TrialCRFDraft.subject_id==subject.id,
+        TrialCRFDraft.section=="Q_visit").order_by(TrialCRFDraft.updated_at.desc())).all()
+    return {"drafts":[{"occurrence_key":d.occurrence_key,"occurred_on":d.occurred_on,
+        "revision":d.revision,"visit_type":d.payload.get("visit",{}).get("payload",{}).get("visit_type"),
+        "updated_at":d.updated_at} for d in rows if bundle_draft_key(d.occurrence_key)]}
+
 @router.get("/subjects/{subject_id}/drafts/{section}")
 def get_draft(subject_id:int,section:str,occurrence_key:str="NEW",
               u:AuthContext=Depends(current),s:Session=Depends(db)):
@@ -272,9 +285,11 @@ def save_draft(subject_id:int,section:str,data:CRFDraftInput,
                u:AuthContext=Depends(current),s:Session=Depends(db)):
     allow_write(u,section);subject=find_subject(s,subject_id)
     enforce_record_date(subject,data.occurred_on,section)
-    if section=="Q_visit" and data.occurrence_key=="BUNDLE":
+    if section=="Q_visit" and bundle_draft_key(data.occurrence_key):
         try:bundle=VisitBundleIn.model_validate(data.payload)
         except ValueError as err:raise HTTPException(422,"Invalid integrated visit draft") from err
+        if data.occurrence_key!="BUNDLE" and data.occurrence_key!="V-"+bundle.request_id:
+            raise HTTPException(422,"Draft key must match its visit request")
         if bundle.visit.section!="Q_visit" or bundle.visit.occurred_on!=data.occurred_on:
             raise HTTPException(422,"Draft visit date mismatch")
         for item in [bundle.visit,*bundle.details]:
@@ -293,7 +308,7 @@ def save_draft(subject_id:int,section:str,data:CRFDraftInput,
     # Occurrence keys for draft forms: MAIN, M01 etc, or NEW for event work.
     if data.occurrence_key not in ("MAIN","NEW") and not (
         (section=="E_followup" and data.occurrence_key in {"M01","M02","M03","M04","M06","M09","M12"}) or
-        (section=="Q_visit" and data.occurrence_key=="BUNDLE")):
+        (section=="Q_visit" and bundle_draft_key(data.occurrence_key))):
         raise HTTPException(422,"Invalid draft occurrence")
     d=s.scalar(select(TrialCRFDraft).where(TrialCRFDraft.user_id==u.user_id,
         TrialCRFDraft.subject_id==subject.id,TrialCRFDraft.section==section,
@@ -307,7 +322,12 @@ def save_draft(subject_id:int,section:str,data:CRFDraftInput,
         try:s.commit()
         except IntegrityError:s.rollback();raise HTTPException(409,"Draft concurrently created")
     else:
-        if d.revision!=data.expected_revision:raise HTTPException(409,"Draft revision conflict")
+        if d.revision!=data.expected_revision:
+            # A lost response to an identical visit draft save is safe to acknowledge.
+            if section=="Q_visit" and bundle_draft_key(data.occurrence_key) and d.occurred_on==data.occurred_on and d.payload==checked:
+                return {"id":d.id,"revision":d.revision,"updated_at":d.updated_at,
+                    "is_draft":True,"not_part_of_verified_trial_data":True}
+            raise HTTPException(409,"Draft revision conflict")
         changed=s.execute(update(TrialCRFDraft).where(
            TrialCRFDraft.id==d.id,TrialCRFDraft.revision==data.expected_revision)
            .values(occurred_on=data.occurred_on,payload=checked,
@@ -483,6 +503,21 @@ def ongoing_adherence(subject_id:int,as_of:date,u:AuthContext=Depends(current),s
         if row.payload.get("restart_status")=="ongoing" and row.payload.get("episode_start_on")
         and row.payload.get("last_assessed_on",row.occurred_on.isoformat())<=as_of.isoformat()]}
 
+@router.get("/subjects/{subject_id}/events-as-of")
+def events_as_of(subject_id:int,as_of:date,u:AuthContext=Depends(current),s:Session=Depends(db)):
+    allow_read(u,"Q_visit");subject=find_subject(s,subject_id)
+    sections=[]
+    for section in ("O_infection","H_adverse_event"):
+        try:allow_read(u,section)
+        except HTTPException:continue
+        sections.append(section)
+    rows=s.scalars(select(TrialCRFEntry).where(TrialCRFEntry.subject_id==subject.id,
+        TrialCRFEntry.section.in_(sections),TrialCRFEntry.occurred_on<=as_of)
+        .order_by(TrialCRFEntry.occurred_on.desc(),TrialCRFEntry.id.desc())).all()
+    return {"records":[visible_entry(r,review_state(s,r)) for r in rows
+        if not r.payload.get("resolved_on") or r.payload["resolved_on"]>as_of.isoformat()],
+        "note":"Previously recorded events without documented resolution by this date; confirm status at the visit."}
+
 @router.get("/subjects/{subject_id}/medications-as-of")
 def medications_as_of(subject_id:int,as_of:date,
                        u:AuthContext=Depends(current),s:Session=Depends(db)):
@@ -510,6 +545,12 @@ def edit_crf(entry_id:int,data:CRFEditIn,
              u:AuthContext=Depends(current),s:Session=Depends(db)):
     row=s.get(TrialCRFEntry,entry_id)
     if not row:raise HTTPException(404)
+    result=correct_entry(s,u,row,data)
+    s.commit()
+    return result
+
+def correct_entry(s,u,row,data):
+    entry_id=row.id
     allow_write(u,row.section);subject=find_subject(s,row.subject_id)
     if row.revision!=data.expected_revision:raise HTTPException(409,"Revision conflict")
     # Corrections cannot detach records from their encounter or discard
@@ -537,8 +578,80 @@ def edit_crf(entry_id:int,data:CRFEditIn,
     s.flush();s.refresh(row)
     audit(s,u,"crf_correct","trial_crf",str(row.id),subject.patient_id,
           old,as_dict(row),data.reason)
-    s.commit()
     return {"entry_id":row.id,"revision":row.revision,"review_status":"pending"}
+
+def visit_records(s,subject,visit_id):
+    visit=s.get(TrialCRFEntry,visit_id)
+    if not visit or visit.subject_id!=subject.id or visit.section!="Q_visit":
+        raise HTTPException(404,"Clinical visit not found for this participant")
+    related=s.scalars(select(TrialCRFEntry).where(
+        TrialCRFEntry.subject_id==subject.id,
+        TrialCRFEntry.section.in_(["M_medication","N_laboratory","D_adherence","O_infection",
+            "H_adverse_event","I_clinical_outcome","E_followup"]))).all()
+    return visit,[r for r in related if r.payload.get("clinical_visit_id")==visit.id]
+
+@router.get("/subjects/{subject_id}/visits/{visit_id}/edit")
+def get_visit_edit(subject_id:int,visit_id:int,u:AuthContext=Depends(current),s:Session=Depends(db)):
+    allow_write(u,"Q_visit");subject=find_subject(s,subject_id)
+    visit,related=visit_records(s,subject,visit_id)
+    rows=[]
+    for row in [visit,*related]:
+        try:allow_write(u,row.section);allow_read(u,row.section)
+        except HTTPException:continue
+        rows.append(visible_entry(row,review_state(s,row)))
+    return {"records":rows,"visit_revision":visit.revision}
+
+class VisitRecordCorrection(BaseModel):
+    entry_id:int=Field(ge=1)
+    expected_revision:int=Field(ge=1)
+    changes:dict[str,Any]
+
+class VisitCorrection(BaseModel):
+    visit_revision:int=Field(ge=1)
+    reason:str=Field(min_length=8,max_length=500)
+    records:list[VisitRecordCorrection]=Field(min_length=1,max_length=100)
+
+@router.put("/subjects/{subject_id}/visits/{visit_id}/edit")
+def correct_visit(subject_id:int,visit_id:int,data:VisitCorrection,
+                  u:AuthContext=Depends(current),s:Session=Depends(db)):
+    allow_write(u,"Q_visit");subject=find_subject(s,subject_id)
+    s.scalar(select(TrialSubject).where(TrialSubject.id==subject.id).with_for_update())
+    visit,related=visit_records(s,subject,visit_id)
+    s.refresh(visit,with_for_update=True)
+    if visit.revision!=data.visit_revision:raise HTTPException(409,"Visit changed; reload before editing")
+    rows={r.id:r for r in [visit,*related]}
+    if len({c.entry_id for c in data.records})!=len(data.records):
+        raise HTTPException(422,"Duplicate correction record")
+    primary={"Q_visit":"visit_on","M_medication":"start_on","N_laboratory":"sample_on",
+        "O_infection":"onset_on","D_adherence":"visit_on","H_adverse_event":"onset_on",
+        "I_clinical_outcome":"outcome_on","E_followup":"actual_visit_on"}
+    try:
+        results=[]
+        for item in data.records:
+            row=rows.get(item.entry_id)
+            if not row:raise HTTPException(422,"Record is not linked to this encounter")
+            allow_write(u,row.section);allow_read(u,row.section)
+            fields=CRF_FORMS[row.section]["fields"]
+            if set(item.changes)-set(fields) or "clinical_visit_id" in item.changes:
+                raise HTTPException(422,"Invalid correction field")
+            payload={k:v for k,v in row.payload.items() if k in fields}
+            for key,value in item.changes.items():
+                if value is None:payload.pop(key,None)
+                else:payload[key]=value
+            event_on=row.occurred_on
+            if primary[row.section] in item.changes:
+                try:event_on=date.fromisoformat(payload[primary[row.section]])
+                except (ValueError,TypeError,KeyError):raise HTTPException(422,"Actual source date required")
+            if row.section=="Q_visit" and "scheduled_month" in item.changes and payload.get("scheduled_month"):
+                if any(r.section=="E_followup" and r.payload.get("scheduled_month")!=payload["scheduled_month"] for r in related):
+                    raise HTTPException(422,"Scheduled visit month conflicts with its linked protocol assessment")
+            results.append(correct_entry(s,u,row,CRFEditIn(expected_revision=item.expected_revision,
+                occurred_on=event_on,payload=payload,reason=data.reason)))
+        s.commit()
+        return {"records":results,"entry_id":visit.id}
+    except Exception:
+        s.rollback()
+        raise
 
 class CRFReviewIn(BaseModel):
     expected_revision:int=Field(ge=1)
