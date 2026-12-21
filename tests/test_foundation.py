@@ -681,6 +681,37 @@ def test_pharmacy_authorization_stock_issue_return_and_separate_roles(monkeypatc
         assert r.status_code==200,r.text
         assert r.json()['unreconciled_quantity']==35
         assert pharm.get('/api/trial/pharmacy/lots').json()[0]['quantity_on_hand']==30
+        # The existing authorised shared-workspace policy supports a combined visit
+        # and issue, without granting this power to every scientist in scoped mode.
+        from app.main import Audit
+        with SessionLocal() as session:
+            owner=session.scalar(select(User).where(User.username=='testadmin'))
+            session.add(Audit(actor_id=owner.id,action='owner_fresh_start_reset',
+                entity_type='workspace_policy',entity_id='synthetic-fixture',
+                reason='Synthetic combined encounter test'))
+            session.commit()
+        monkeypatch.setenv('TEAM_WORKSPACE_ENABLED','true')
+        day=__import__('datetime').date.today().isoformat()
+        base=f'/api/trial/crf/subjects/{sid}'
+        bundle={'request_id':'synthetic-visit-issue-001',
+                'visit':{'section':'Q_visit','occurred_on':day,
+                    'payload':{'visit_on':day,'visit_type':'outpatient'}},'details':[],
+                'drug_issue':{'authorization_id':order_id,'lot_id':lot,'quantity_issued':5,
+                    'issued_on':day,'request_id':'synthetic-visit-issue-001'}}
+        partial=dict(bundle,drug_issue={'issued_on':day,'request_id':bundle['request_id']})
+        draft=pharm.put(base+'/drafts/Q_visit',headers=h,json={
+            'occurrence_key':'V-'+bundle['request_id'],'occurred_on':day,'payload':partial})
+        assert draft.status_code==200,draft.text
+        invalid=dict(bundle,drug_issue=dict(bundle['drug_issue'],quantity_issued=31))
+        assert pharm.post(base+'/visit-bundle',headers=h,json=invalid).status_code==409
+        assert pharm.get(base+'/entries').json()['entries']==[]
+        assert pharm.get('/api/trial/pharmacy/lots').json()[0]['quantity_on_hand']==30
+        visit=pharm.post(base+'/visit-bundle',headers=h,json=bundle)
+        assert visit.status_code==200,visit.text
+        assert pharm.post(base+'/visit-bundle',headers=h,json=bundle).json()['already_submitted']
+        assert pharm.get('/api/trial/pharmacy/lots').json()[0]['quantity_on_hand']==25
+        rows=pharm.get(base+'/entries').json()['entries']
+        assert len(rows)==1 and '-ISSUE-' in rows[0]['payload']['_drug_issue_code']
 
 
 def test_invitation_tokens_are_one_use_and_staff_choose_passwords():

@@ -286,7 +286,7 @@ def save_draft(subject_id:int,section:str,data:CRFDraftInput,
     allow_write(u,section);subject=find_subject(s,subject_id)
     enforce_record_date(subject,data.occurred_on,section)
     if section=="Q_visit" and bundle_draft_key(data.occurrence_key):
-        try:bundle=VisitBundleIn.model_validate(data.payload)
+        try:bundle=VisitBundleDraftIn.model_validate(data.payload)
         except ValueError as err:raise HTTPException(422,"Invalid integrated visit draft") from err
         if data.occurrence_key!="BUNDLE" and data.occurrence_key!="V-"+bundle.request_id:
             raise HTTPException(422,"Draft key must match its visit request")
@@ -391,6 +391,16 @@ class VisitBundleIn(BaseModel):
     details:list[VisitDetailIn]=Field(default_factory=list,max_length=40)
     drug_issue:DispenseIn|None=None
 
+class DraftDispenseIn(BaseModel):
+    authorization_id:int|None=Field(default=None,ge=1)
+    lot_id:int|None=Field(default=None,ge=1)
+    quantity_issued:int|None=Field(default=None,gt=0,le=10000)
+    issued_on:date
+    request_id:str|None=Field(default=None,min_length=16,max_length=64)
+
+class VisitBundleDraftIn(VisitBundleIn):
+    drug_issue:DraftDispenseIn|None=None
+
 @router.post("/subjects/{subject_id}/visit-bundle")
 def submit_visit_bundle(subject_id:int,data:VisitBundleIn,
                         u:AuthContext=Depends(current),s:Session=Depends(db)):
@@ -489,7 +499,10 @@ def submit_visit_bundle(subject_id:int,data:VisitBundleIn,
             if data.drug_issue.issued_on!=visit.occurred_on:
                 raise HTTPException(422,"Tablet issue date must match encounter date")
             issued=issue_drug(s,u,subject.id,data.drug_issue,visit.id)
+            old_visit=as_dict(visit)
             visit.payload=dict(visit.payload,_drug_issue_code=issued["slip_code"])
+            audit(s,u,"crf_link_issue","trial_crf",str(visit.id),subject.patient_id,
+                  old_visit,as_dict(visit),"Canonical drug issue recorded in this encounter")
         s.commit()
     except IntegrityError:
         s.rollback()

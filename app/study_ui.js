@@ -2382,6 +2382,7 @@ function collectBundle(final=false){
   const issue={authorization_id:n('tw-visit-issue-order'),lot_id:n('tw-visit-issue-lot'),quantity_issued:n('tw-visit-issue-qty'),issued_on:day,request_id:bundle.id};
   if(issue.authorization_id&&issue.lot_id&&issue.quantity_issued>0)data.drug_issue=issue;
   else if(final)throw Error('Choose the signed order, stock batch and tablet quantity, or deselect tablet issue.');
+  else data.drug_issue={...issue,authorization_id:issue.authorization_id||undefined,lot_id:issue.lot_id||undefined,quantity_issued:issue.quantity_issued||undefined};
  }
  return data;
 }
@@ -2457,7 +2458,7 @@ async function openIntegratedVisit(key=null){
   $('tw-bundle-add').appendChild(issue);
   const toggle=$('tw-visit-issue-enabled'),fields=$('tw-visit-issue-fields');
   toggle.checked=!!draft?.drug_issue;fields.classList.toggle('hide',!toggle.checked);
-  if(draft?.drug_issue)$('tw-visit-issue-qty').value=draft.drug_issue.quantity_issued;
+  if(draft?.drug_issue)$('tw-visit-issue-qty').value=draft.drug_issue.quantity_issued??'';
   toggle.onchange=()=>{fields.classList.toggle('hide',!toggle.checked);markBundleDirty();};
   issue.oninput=()=>markBundleDirty();
   void Promise.all([api('/api/trial/subjects/'+sid+'/pharmacy'),api('/api/trial/pharmacy/lots')]).then(([p,lots])=>{
@@ -2465,7 +2466,7 @@ async function openIntegratedVisit(key=null){
    fill('tw-visit-issue-order',p.orders||[],'id',x=>x.prescription_ref);
    fill('tw-visit-issue-lot',lots.filter(x=>x.quantity_on_hand>0&&x.expiry_on>=today()),'id',x=>x.lot_number+' · '+x.quantity_on_hand+' available');
    $('tw-visit-issue-order').value='';$('tw-visit-issue-lot').value='';
-   if(draft?.drug_issue){$('tw-visit-issue-order').value=String(draft.drug_issue.authorization_id);$('tw-visit-issue-lot').value=String(draft.drug_issue.lot_id);}
+   if(draft?.drug_issue){$('tw-visit-issue-order').value=String(draft.drug_issue.authorization_id??'');$('tw-visit-issue-lot').value=String(draft.drug_issue.lot_id??'');}
   }).catch(()=>{if(issue.isConnected){toggle.disabled=true;fields.textContent='Stock or signed orders unavailable. Retry before saving an issue.';}});
  }
  async function previous(){
