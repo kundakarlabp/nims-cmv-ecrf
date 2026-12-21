@@ -170,15 +170,15 @@ panel('pcr','CMV PCR',
  choose('Submitted result','tw-verify-id',[])+field('Signed source review reason','tw-review-reason')+
  btn('Verify result','tw-verify-save')+'</section><div id="tw-pcr-status" class="status hide"></div>'
 );
-panel('inventory','Project pharmacy inventory',
- '<p class="hint">Project-wide valganciclovir stock. No patient selection required. Dispensing remains linked to the participant.</p>'+
+panel('inventory','Project drug stock',
+ '<p class="hint">Valganciclovir received from the vendor and kept in the project cupboard. Patient issues automatically reduce stock.</p>'+
  '<div id="tw-stock-summary"></div><div class="study-card" id="tw-stock-receipt"><h3>Receive valganciclovir stock</h3>'+
  field('Batch/lot reference','tw-lot')+field('Received on','tw-receipt-date','date')+
- field('Expires on','tw-expiry','date')+field('Number of 450 mg tablets','tw-received','number')+
+ field('Expires on','tw-expiry','date')+field('Number of 450 mg tablets','tw-received','number')+field('Vendor','tw-stock-vendor')+field('Invoice / delivery reference','tw-stock-invoice')+
  btn('Receive stock','tw-stock-save')+'</div>'+
  '<div class="study-card"><h3>Batch inventory</h3><div id="tw-stock-lots" style="overflow:auto"></div></div>'+
- btn('Refresh inventory','tw-stock-refresh')+'<div id="tw-stock-status" class="status hide"></div>');
-panel('drug','MSS drug accountability',
+ '<details><summary>Vendor receipt history</summary><div id="tw-receipt-history"></div></details>'+btn('Refresh inventory','tw-stock-refresh')+'<div id="tw-stock-status" class="status hide"></div>');
+panel('drug','Patient drug issues',
  choose('Enrolled subject','tw-drug-subject',[])+
  '<div id="tw-drug-allocation" class="hint">No randomized allocation verified.</div>'+
  '<div class="study-columns">'+
@@ -191,15 +191,15 @@ panel('drug','MSS drug accountability',
  '<section class="study-card"><h3>Issue study medication</h3>'+
  choose('Authorized order for this participant','tw-order-id',[])+
  choose('Stock lot','tw-lot-id',[])+field('Issue date','tw-issue-date','date')+
- field('Number of tablets','tw-issued','number')+btn('Issue and generate MSS slip','tw-dispense-save')+
+ field('Number of tablets','tw-issued','number')+btn('Record tablet issue','tw-dispense-save')+
  '</section><section class="study-card"><h3>Record returned medication</h3>'+
  choose('Dispense entry for this participant','tw-dispense-id',[])+
  field('Returned quantity','tw-return-qty','number')+field('Returned date','tw-return-date','date')+
  choose('Disposition','tw-disposition',[['quarantine','Quarantine'],['destruction_pending','Destruction pending'],['destroyed','Destroyed']])+
  btn('Record return without restocking','tw-return-save')+'</section></div>'+
  '<div class="study-card"><h3>Accountability ledger</h3><div id="tw-ledger"></div></div>'+
- '<div class="study-card"><h3>MSS issue slip</h3><div id="tw-slip">Generate a confirmed issue to print and sign.</div>'+
- btn('Print confirmed MSS slip','tw-mss-print')+'</div>'+
+ '<div class="study-card"><h3>Tablet issue receipt</h3><div id="tw-slip">Generate a confirmed issue to print and sign.</div>'+
+ btn('Print issue receipt','tw-mss-print')+'</div>'+
  '<div id="tw-drug-status" class="status hide"></div>'
 );
 panel('crf','Structured eCRF and clinical logs',
@@ -266,7 +266,7 @@ panel('staff','Staff access',
  '<div class="study-card"><h3>Individual account invitation</h3>'+
  '<label>Unique username (e.g., saisree)<input id="tw-username" type="text" minlength="3" maxlength="100" autocapitalize="off" spellcheck="false" autocomplete="off" placeholder="saisree"></label>'+
  field('Staff name','tw-fullname')+
- choose('Delegated role','tw-role',[['scientist','Project scientist'],['nurse','Research nurse'],['technician','Lab technician'],['microbiology','Microbiology'],['pharmacy','MSS pharmacist'],['consultant','Consultant'],['pg','PG resident'],['monitor','CRA / monitor'],['randomization_custodian','Independent allocation custodian (admin invitation only)']])+
+ choose('Delegated role','tw-role',[['scientist','Project scientist'],['nurse','Research nurse'],['technician','Lab technician'],['microbiology','Microbiology'],['pharmacy','Project drug custodian'],['consultant','Consultant'],['pg','PG resident'],['monitor','CRA / monitor'],['randomization_custodian','Independent allocation custodian (admin invitation only)']])+
  btn('Generate one-time staff activation','tw-invite-save')+
  '<div id="tw-invitation" class="status hide" style="white-space:pre-wrap"></div></div>'+
  '<div class="study-card"><h3>Bulk provision 1–15 staff</h3>'+
@@ -548,6 +548,7 @@ async function loadPCR(){
 }
 async function loadInventory(){
  drugLots=await api('/api/trial/pharmacy/lots');
+ try{const receipts=await api('/api/trial/pharmacy/receipts');$('tw-receipt-history').innerHTML=receipts.map(x=>'<p>'+txt([x.received_on,x.lot_number,x.quantity_received+' tablets',x.vendor,x.invoice_reference].filter(Boolean).join(' · '))+'</p>').join('')||'No receipts';}catch(e){$('tw-receipt-history').textContent='Receipt history unavailable; retry.';}
  const sum=(rows,key)=>rows.reduce((n,x)=>n+Number(x[key]||0),0);
  const current=today(),usable=drugLots.filter(x=>x.expiry_on>=current);
  $('tw-stock-summary').textContent='Received: '+sum(drugLots,'quantity_received')+' tablets · Available unexpired: '+sum(usable,'quantity_on_hand')+' · Expired balance: '+sum(drugLots.filter(x=>x.expiry_on<current),'quantity_on_hand');
@@ -576,7 +577,7 @@ async function loadDrug(){
     'No randomized allocation: prescriptions and dispensing must not proceed.';
    if(allocation.randomized)$('tw-allocation').value=allocation.allocation_code;
  }
- $('tw-ledger').innerHTML='<table><thead><tr><th>MSS slip code</th><th>Issued</th><th>Returned</th><th>Unreconciled</th></tr></thead><tbody>'+
+ $('tw-ledger').innerHTML='<table><thead><tr><th>Issue reference</th><th>Issued</th><th>Returned</th><th>Unreconciled</th></tr></thead><tbody>'+
  p.dispenses.map(x=>'<tr><td>'+txt(x.slip_code)+'</td><td>'+x.quantity_issued+'</td><td>'+x.total_returned+'</td><td>'+x.remaining_unreconciled+'</td></tr>').join('')+'</tbody></table>';
  drugLoadedSubject=sid;
  fill('tw-order-id',p.orders||[],'id',x=>x.prescription_ref+(x.authorized_dose_instruction?' · '+x.authorized_dose_instruction:''));
@@ -730,10 +731,21 @@ $('tw-verify-save').onclick=()=>{void task('tw-pcr-status',async()=>{
   expected_revision:r.revision,review_reason:value('tw-review-reason')})});
  notify('tw-pcr-status',verified.specimen_code+' source verified by the named reviewer');await loadPCR();
 });};
+let receiptAttempt=null,issueAttempt=null;
+function stableStockRequest(previous,payload){
+ const fingerprint=JSON.stringify(payload);
+ return previous?.fingerprint===fingerprint?previous:{fingerprint,id:Array.from(crypto.getRandomValues(new Uint8Array(16)),n=>n.toString(16).padStart(2,'0')).join('')};
+}
 $('tw-stock-save').onclick=()=>{void task('tw-stock-status',async()=>{
- var r=await api('/api/trial/pharmacy/lots',{method:'POST',body:JSON.stringify({
-  lot_number:value('tw-lot'),expiry_on:value('tw-expiry'),received_on:value('tw-receipt-date'),
-  strength_mg:450,quantity_received:n('tw-received')})});
+ if($('tw-stock-save').disabled)return;
+ const payload={lot_number:value('tw-lot'),expiry_on:value('tw-expiry'),received_on:value('tw-receipt-date'),
+  strength_mg:450,quantity_received:n('tw-received'),vendor:value('tw-stock-vendor')||null,invoice_reference:value('tw-stock-invoice')||null};
+ receiptAttempt=stableStockRequest(receiptAttempt,payload);
+ $('tw-stock-save').disabled=true;
+ let r;
+ try{r=await api('/api/trial/pharmacy/lots',{method:'POST',body:JSON.stringify({...payload,request_id:receiptAttempt.id})});receiptAttempt=null;}
+ finally{$('tw-stock-save').disabled=false;}
+ $('tw-stock-vendor').value='';$('tw-stock-invoice').value='';
  notify('tw-stock-status','Lot '+r.lot_id+' received: '+r.remaining+' tablets');$('tw-lot').value='';$('tw-expiry').value='';$('tw-received').value='';await loadInventory();
 });};
 $('tw-auth-save').onclick=()=>{void task('tw-drug-status',async()=>{
@@ -746,20 +758,25 @@ $('tw-auth-save').onclick=()=>{void task('tw-drug-status',async()=>{
 });};
 $('tw-dispense-save').onclick=()=>{void task('tw-drug-status',async()=>{
  requireProcedureSubject('drug');
- var r=await api('/api/trial/subjects/'+n('tw-drug-subject')+'/dispense',{method:'POST',
-  body:JSON.stringify({authorization_id:n('tw-order-id'),lot_id:n('tw-lot-id'),
-   quantity_issued:n('tw-issued'),issued_on:value('tw-issue-date')})});
- lastIssuedSlip=Object.freeze({...r,issued_on:value('tw-issue-date'),
+ if($('tw-dispense-save').disabled)return;
+ const sid=n('tw-drug-subject'),payload={authorization_id:n('tw-order-id'),lot_id:n('tw-lot-id'),
+   quantity_issued:n('tw-issued'),issued_on:value('tw-issue-date')};
+ issueAttempt=stableStockRequest(issueAttempt,{sid,...payload});$('tw-dispense-save').disabled=true;
+ let r;
+ try{r=await api('/api/trial/subjects/'+sid+'/dispense',{method:'POST',body:JSON.stringify({...payload,request_id:issueAttempt.id})});issueAttempt=null;}
+ finally{$('tw-dispense-save').disabled=false;}
+ if(sid!==participantSubject)return;
+ lastIssuedSlip=Object.freeze({...r,issued_on:payload.issued_on,
    prescription_ref:($('tw-order-id').selectedOptions[0]?.textContent||'').split(' · ')[0]});
  $('tw-mss-print').disabled=false;
- $('tw-slip').innerHTML='<h3>NIMS · ICMR CMV STUDY · MSS SIGNATURE SLIP</h3>'+
+ $('tw-slip').innerHTML='<h3>NIMS · ICMR CMV STUDY · TABLET ISSUE RECEIPT</h3>'+
   '<p>Study ID: '+txt(r.study_code)+' | Slip code: '+txt(r.slip_code)+'</p>'+
   '<p>Valganciclovir 450 mg tablets | Quantity issued: '+r.quantity_issued+'</p>'+
   '<p>Lot: '+txt(r.lot_number)+' | Expiry: '+txt(r.expiry_on)+'</p>'+
-  '<p>Prescriber signature: ____________________</p><p>Pharmacist signature: ____________________</p>'+
+  '<p>Prescriber signature: ____________________</p><p>Issuing project staff signature: ____________________</p>'+
   '<p>Recipient signature: ____________________  Date: ______________</p>'+
   '<p class="hint">Valid only with checked signed prescription and allocation.</p>';
- notify('tw-drug-status','Issued '+r.slip_code+'. Print the slip and obtain physical signatures.');await loadDrug();
+ $('tw-issued').value='';notify('tw-drug-status','Issued '+r.slip_code+'. Print the slip and obtain physical signatures.');await loadDrug();
 });};
 $('tw-return-save').onclick=()=>{void task('tw-drug-status',async()=>{
  requireProcedureSubject('drug');
@@ -1971,7 +1988,7 @@ $('tw-rand-assign').onclick=()=>{void task('tw-rand-status',async()=>{
  }catch(e){await loadRandSubject();throw e;}
  notify('tw-rand-status','Randomization completed: '+r.study_code+
   ' · '+r.allocation_code+' · '+r.assigned_arm_mg+
-  ' mg nominal arm. Follow signed renal-adjusted prescription and record allocation code at MSS.');
+  ' mg nominal arm. Follow signed renal-adjusted prescription and record allocation code with the project drug custodian.');
  $('tw-rand-eligibility-confirm').checked=false;
  await loadRandomization();
 });};
@@ -2291,13 +2308,13 @@ function applyBundleRules(block){
 }
 function addBundleBlock(section,payload={},existing=null){
  const spec=bundleSchema[section];if(!spec||!crfEditable[section]?.includes($('currentRole').textContent.trim()))return;
- const block=document.createElement('section');block.className='study-card';block.dataset.bundleSection=section;block.dataset.bundleSequence=String(bundle.nextSequence++);
+ const block=document.createElement('section');block.className='bundle-line';block.dataset.bundleSection=section;block.dataset.bundleSequence=String(bundle.nextSequence++);
  if(existing){block.dataset.existingEntryId=existing.id;block.dataset.expectedRevision=existing.revision;}
  const primary=(primaryKeys[section]||'').split(' ');
  const fields=Object.keys(spec.fields).filter(k=>!['clinical_visit_id','missed_total_mg','last_assessed_on'].includes(k)&&
   (section!=='E_followup'||['scheduled_month','actual_visit_on','pcr_specimen_code','pcr_study_funded','pcr_funding_source_reference','contact_notes'].includes(k)));
  const keys=[...primary.filter(k=>fields.includes(k)),...fields.filter(k=>!primary.includes(k))];
- block.innerHTML='<h3>'+txt(visitLabels[section])+'</h3><div class="study-columns bundle-primary"></div><details><summary>Additional source details (optional)</summary><div class="study-columns bundle-extra"></div></details><p class="hint bundle-calculated"></p>';
+ block.innerHTML=((section==='Q_visit'||bundle?.edit)?'<h3>'+txt(visitLabels[section])+'</h3>':'')+'<div class="study-columns bundle-primary"></div><details><summary>More details</summary><div class="study-columns bundle-extra"></div></details><p class="hint bundle-calculated"></p>';
  for(const key of keys){
   const info=spec.fields[key],label=document.createElement('label');label.dataset.bundleLabel=key;label.textContent=info.label+(info.required?' *':'');
   let input;
@@ -2309,7 +2326,7 @@ function addBundleBlock(section,payload={},existing=null){
   if(existing&&['episode_start_on','exposure_status'].includes(key))input.disabled=true;
   label.appendChild(input);block.querySelector(primary.includes(key)||info.required?'.bundle-primary':'.bundle-extra').appendChild(label);
  }
- if(section!=='Q_visit'){const button=document.createElement('button');button.type='button';button.className='secondary';button.textContent='Remove unsaved item';button.onclick=()=>{block.remove();markBundleDirty();};block.appendChild(button);}
+ if(section!=='Q_visit'){const button=document.createElement('button');button.type='button';button.className='secondary';button.textContent='Remove item';button.onclick=()=>{block.remove();markBundleDirty();};block.appendChild(button);}
  const slot=editor.querySelector('[data-visit-slot="'+section+'"]');
  (slot?.querySelector('.bundle-records')||$('tw-bundle-blocks')).appendChild(block);applyBundleRules(block);
  if(section==='E_followup'&&!bundle?.edit){
@@ -2318,18 +2335,34 @@ function addBundleBlock(section,payload={},existing=null){
    if(!select?.value||!pcr||!sid)return;
    const month=select.value,result=await api('/api/trial/subjects/'+sid+'/pcr');
    if(bundle?.sid!==sid||!block.isConnected||select.value!==month)return;
+   const recordList=document.createElement('datalist');recordList.id='bundle-pcr-'+block.dataset.bundleSequence;
+   for(const row of result.pcr_records||[]){const opt=document.createElement('option');opt.value=row.specimen_code;opt.label='Month '+row.scheduled_month+' · '+row.status;recordList.appendChild(opt);}
+   block.querySelector('datalist')?.remove();block.appendChild(recordList);pcr.setAttribute('list',recordList.id);
    const matching=(result.pcr_records||[]).filter(x=>String(x.scheduled_month)===month&&(x.attempt===1||x.attempt===undefined));
-   if(matching.length===1){pcr.value=matching[0].specimen_code;markBundleDirty();}
+   if(!pcr.value&&matching.length===1){pcr.value=matching[0].specimen_code;markBundleDirty();}
   }
   if(select)select.addEventListener('change',()=>{void task('tw-course-status',linkSpecimen);});
   if(!payload.pcr_specimen_code)void task('tw-course-status',linkSpecimen);
  }
  if(section==='N_laboratory'&&!bundle?.edit){
   const button=document.createElement('button');button.type='button';button.className='secondary';button.textContent='Review renal-adjusted dose';
-  button.onclick=()=>{void task('tw-course-status',async()=>{await saveBundleDraft();await tab('dose');});};block.appendChild(button);
+  const result=document.createElement('p');result.className='hint';
+  const ageLabel=document.createElement('label');ageLabel.textContent='Current age for renal review (confirm from source)';
+  const ageInput=document.createElement('input');ageInput.type='number';ageInput.min='18';ageInput.max='120';ageLabel.appendChild(ageInput);
+  block.appendChild(ageLabel);
+  button.onclick=()=>{void task('tw-course-status',async()=>{
+   const state=bundle,context=participantContext,meta=context.screening?.metadata||{},arm=context.allocation?.assigned_arm_mg;
+   const weight=Number(getValue(editor.querySelector('[data-bundle-section="Q_visit"]'),'weight_kg'));
+   const creatinine=Number(getValue(block,'creatinine_mg_dl'));
+   const sex=meta.sex_at_birth,age=Number(ageInput.value);
+   if(!arm||!age||!weight||!creatinine||!['male','female'].includes(sex)){result.textContent='Renal review needs visible authorized allocation, confirmed age, baseline sex, visit weight and creatinine.';return;}
+   const preview=await api('/api/dose-preview',{method:'POST',body:JSON.stringify({age,weight_kg:weight,creatinine_mg_dl:creatinine,sex_for_cg:sex,nominal_arm:arm})});
+   if(bundle!==state||!block.isConnected)return;
+   result.textContent='Non-prescribing preview · '+Object.entries(preview).map(([k,v])=>k.replaceAll('_',' ')+': '+String(v)).join(' · ');
+  });};block.append(button,result);
  }
 }
-function collectBundle(){
+function collectBundle(final=false){
  if(!bundle||bundle.sid!==participantSubject)throw Error('Participant changed; reopen visit');
  const day=visitDate();if(!day)throw Error('Enter actual visit date before leaving or saving the visit');
  const entries=[...editor.querySelectorAll('[data-bundle-section]')].sort((a,b)=>Number(a.dataset.bundleSequence)-Number(b.dataset.bundleSequence)).map(block=>{
@@ -2344,7 +2377,14 @@ function collectBundle(){
   if(block.dataset.existingEntryId){item.existing_entry_id=Number(block.dataset.existingEntryId);item.expected_revision=Number(block.dataset.expectedRevision);item.occurred_on=day;}
   return item;
  });
- return {request_id:bundle.id,visit:entries[0],details:entries.slice(1)};
+ const data={request_id:bundle.id,visit:entries[0],details:entries.slice(1)};
+ if($('tw-visit-issue-enabled')?.checked){
+  const issue={authorization_id:n('tw-visit-issue-order'),lot_id:n('tw-visit-issue-lot'),quantity_issued:n('tw-visit-issue-qty'),issued_on:day,request_id:bundle.id};
+  if(issue.authorization_id&&issue.lot_id&&issue.quantity_issued>0)data.drug_issue=issue;
+  else if(final)throw Error('Choose the signed order, stock batch and tablet quantity, or deselect tablet issue.');
+  else data.drug_issue={...issue,authorization_id:issue.authorization_id||undefined,lot_id:issue.lot_id||undefined,quantity_issued:issue.quantity_issued||undefined};
+ }
+ return data;
 }
 function markBundleDirty(){if(!bundle)return;bundle.dirty=true;if(bundle.edit)return;clearTimeout(bundleTimer);bundleTimer=setTimeout(()=>{if(visitDate())void saveBundleDraft().catch(e=>error('tw-course-status',e));},1000);}
 async function saveBundleDraft(){
@@ -2386,14 +2426,17 @@ async function openIntegratedVisit(key=null){
  resetBundle();const draft=result.draft?.payload;
  const id=draft?.request_id||Array.from(crypto.getRandomValues(new Uint8Array(16)),n=>n.toString(16).padStart(2,'0')).join('');
  bundle={sid,id,key:key||'V-'+id,rev:result.draft?.revision??null,dirty:false,nextSequence:0,historyRequest:0};
- editor.innerHTML='<h2>Clinical visit · single entry</h2><p class="hint">Record only relevant source facts; add more results or medication changes within this visit. No prescription is created.</p><div id="tw-bundle-blocks"></div><div id="tw-bundle-add"></div><p id="tw-bundle-draft-state" class="hint"></p><button type="button" id="tw-bundle-draft" class="secondary">Save draft</button> <button type="button" id="tw-bundle-submit">Save visit</button> <button type="button" id="tw-bundle-close" class="secondary">Close editor</button> <button type="button" id="tw-bundle-discard" class="secondary">Discard draft</button>';
+ editor.innerHTML='<h2>Clinical visit</h2><div id="tw-bundle-background" class="bundle-background"></div><div id="tw-bundle-blocks"></div><div id="tw-bundle-add"></div><p id="tw-bundle-draft-state" class="hint"></p><button type="button" id="tw-bundle-draft" class="secondary">Save draft</button> <button type="button" id="tw-bundle-submit">Save visit</button> <button type="button" id="tw-bundle-close" class="secondary">Close editor</button> <button type="button" id="tw-bundle-discard" class="secondary">Discard draft</button>';
+ const context=participantContext,meta=context.screening?.metadata||{};
+ $('tw-bundle-background').textContent=[context.subject?.study_code,context.transplant_on?'Transplant '+context.transplant_on:'',meta.age_at_transplant!=null?'Age at transplant '+meta.age_at_transplant:'',meta.sex_at_birth,context.subject?.donor_type].filter(Boolean).join(' · ');
  addBundleBlock('Q_visit',draft?.visit?.payload||{});
  // Stable clinical order, inline repeatable entry controls, no tab changes.
  for(const section of ['N_laboratory','M_medication','D_adherence','O_infection','H_adverse_event','I_clinical_outcome','E_followup']){
   if(!bundleSchema[section]||!crfEditable[section]?.includes($('currentRole').textContent.trim()))continue;
-  const slot=document.createElement('section');slot.className='study-card bundle-slot';slot.dataset.visitSlot=section;
+  const slot=document.createElement('div');slot.className='bundle-slot';slot.dataset.visitSlot=section;
   const heading=document.createElement('h3');heading.textContent=visitLabels[section];slot.appendChild(heading);
   if(section==='M_medication')slot.insertAdjacentHTML('beforeend','<div id="tw-bundle-regimen"></div><button type="button" id="tw-bundle-regimen-refresh" class="secondary">Refresh previous medication records</button>');
+  if(section==='E_followup')slot.insertAdjacentHTML('beforeend','<div id="tw-bundle-pcr" class="bundle-background"></div>');
   if(section==='D_adherence')slot.insertAdjacentHTML('beforeend','<div id="tw-bundle-adherence"></div>');
   if(['O_infection','H_adverse_event'].includes(section))slot.insertAdjacentHTML('beforeend','<div data-previous-events="'+section+'"></div>');
   const records=document.createElement('div');records.className='bundle-records';slot.appendChild(records);
@@ -2402,7 +2445,30 @@ async function openIntegratedVisit(key=null){
    addBundleBlock(section);markBundleDirty();
   };slot.appendChild(btn);$('tw-bundle-add').appendChild(slot);
  }
+ const pcrNode=$('tw-bundle-pcr');
+ if(pcrNode)void api('/api/trial/subjects/'+sid+'/pcr').then(r=>{
+  if(bundle?.sid!==sid||!pcrNode.isConnected)return;
+  const rows=r.pcr_records||[];
+  pcrNode.textContent=rows.filter(x=>x.status!=='scheduled').map(x=>'M'+x.scheduled_month+' · '+x.status.replaceAll('_',' ')+(x.status==='verified'&&x.result_kind?' · '+x.result_kind.replaceAll('_',' '):'')+(x.status==='verified'&&x.quantitative_iu_ml!=null?' '+x.quantitative_iu_ml+' IU/mL':'')).join(' | ')||'No PCR results recorded yet.';
+ }).catch(()=>{if(pcrNode.isConnected)pcrNode.textContent='PCR history unavailable.';});
  for(const item of draft?.details||[])addBundleBlock(item.section,item.payload,item.existing_entry_id?{id:item.existing_entry_id,revision:item.expected_revision}:null);
+ if(window.currentWorkspaceFullAccess||$('currentRole').textContent.trim()==='pharmacy'){
+  const issue=document.createElement('div');issue.className='bundle-slot';
+  issue.innerHTML='<h3>Tablets issued today</h3><label><input type="checkbox" id="tw-visit-issue-enabled"> Record tablets actually handed to this patient</label><div id="tw-visit-issue-fields" class="hide">'+choose('Signed order','tw-visit-issue-order',[])+choose('Batch in cupboard','tw-visit-issue-lot',[])+field('Tablets issued','tw-visit-issue-qty','number')+'</div>';
+  $('tw-bundle-add').appendChild(issue);
+  const toggle=$('tw-visit-issue-enabled'),fields=$('tw-visit-issue-fields');
+  toggle.checked=!!draft?.drug_issue;fields.classList.toggle('hide',!toggle.checked);
+  if(draft?.drug_issue)$('tw-visit-issue-qty').value=draft.drug_issue.quantity_issued??'';
+  toggle.onchange=()=>{fields.classList.toggle('hide',!toggle.checked);markBundleDirty();};
+  issue.oninput=()=>markBundleDirty();
+  void Promise.all([api('/api/trial/subjects/'+sid+'/pharmacy'),api('/api/trial/pharmacy/lots')]).then(([p,lots])=>{
+   if(!issue.isConnected||bundle?.sid!==sid)return;
+   fill('tw-visit-issue-order',p.orders||[],'id',x=>x.prescription_ref);
+   fill('tw-visit-issue-lot',lots.filter(x=>x.quantity_on_hand>0&&x.expiry_on>=today()),'id',x=>x.lot_number+' · '+x.quantity_on_hand+' available');
+   $('tw-visit-issue-order').value='';$('tw-visit-issue-lot').value='';
+   if(draft?.drug_issue){$('tw-visit-issue-order').value=String(draft.drug_issue.authorization_id??'');$('tw-visit-issue-lot').value=String(draft.drug_issue.lot_id??'');}
+  }).catch(()=>{if(issue.isConnected){toggle.disabled=true;fields.textContent='Stock or signed orders unavailable. Retry before saving an issue.';}});
+ }
  async function previous(){
   const day=visitDate(),node=$('tw-bundle-regimen'),state=bundle;if(!day||!state)return;
   const request=++state.historyRequest;
@@ -2437,7 +2503,7 @@ async function openIntegratedVisit(key=null){
     if(!current()||!adherence.isConnected)return;
     adherence.replaceChildren();
     for(const row of pending.records||[]){
-     const p=row.payload,card=document.createElement('div');card.className='study-card';card.textContent='Ongoing valganciclovir interruption since '+p.episode_start_on+' · '+(p.deviation_reason||'reason not recorded');
+     const p=row.payload,card=document.createElement('div');card.className='bundle-history';card.textContent='Ongoing valganciclovir interruption since '+p.episode_start_on+' · '+(p.deviation_reason||'reason not recorded');
      const button=document.createElement('button');button.type='button';button.textContent='Update existing episode';button.className='secondary';
      button.onclick=()=>{
       if(editor.querySelector('[data-existing-entry-id="'+row.id+'"]'))return;
@@ -2449,11 +2515,11 @@ async function openIntegratedVisit(key=null){
   if(!node||!current())return;
   const result=await api('/api/trial/crf/subjects/'+sid+'/medications-as-of?as_of='+encodeURIComponent(day));
   if(!current()||!node.isConnected)return;
-  node.innerHTML='<h3>Previous documented medication records</h3><p class="hint">'+txt(result.note)+'</p>';
+  node.innerHTML='<strong>Previous documented medication records</strong><p class="hint">'+txt(result.note)+'</p>';
   for(const row of result.records||[]){
    const p=row.payload,div=document.createElement('div'),slots=['morning_dose','midday_dose','evening_dose'];
    const dose=slots.some(k=>p[k]!==undefined)?slots.map(k=>p[k]??'—').join(' / '):p.dose_per_administration;
-   div.className='study-card';div.textContent=[p.other_drug||p.drug,dose,p.dose_unit,p.frequency,p.record_type,row.occurred_on,row.same_day_ambiguity?'Same-day ambiguity':'',row.recorded_end_before_visit?'Ended before visit':''].filter(v=>v!==undefined&&v!=='').join(' · ');
+   div.className='bundle-history';div.textContent=[p.other_drug||p.drug,dose,p.dose_unit,p.frequency,p.record_type,row.occurred_on,row.same_day_ambiguity?'Same-day ambiguity':'',row.recorded_end_before_visit?'Ended before visit':''].filter(v=>v!==undefined&&v!=='').join(' · ');
    if(bundleSchema.M_medication&&crfEditable.M_medication.includes($('currentRole').textContent.trim())){
     const change=document.createElement('button');change.type='button';change.className='secondary';change.textContent='Record dose change';change.onclick=()=>{
      const copy={};for(const key of ['drug','other_drug','indication','frequency','dose_unit','morning_dose','midday_dose','evening_dose','dose_per_administration','timing_details','route'])if(p[key]!==undefined)copy[key]=p[key];
@@ -2484,7 +2550,7 @@ async function openIntegratedVisit(key=null){
  });};
  $('tw-bundle-draft').onclick=()=>{void task('tw-course-status',async()=>{await saveBundleDraft();notify('tw-course-status','Private draft saved.');});};
  $('tw-bundle-submit').onclick=()=>{void task('tw-course-status',async()=>{
-  if(bundleBusy)return;await saveBundleDraft();if(bundleBusy)return;const data=collectBundle(),state=bundle;bundleBusy=true;editor.inert=true;$('tw-bundle-submit').disabled=true;
+  if(bundleBusy)return;await saveBundleDraft();if(bundleBusy)return;const data=collectBundle(true),state=bundle;bundleBusy=true;editor.inert=true;$('tw-bundle-submit').disabled=true;
   try{
    const result=await api('/api/trial/crf/subjects/'+sid+'/visit-bundle',{method:'POST',body:JSON.stringify(data)});
    if(state.rev!==null){try{await api('/api/trial/crf/subjects/'+sid+'/drafts/Q_visit?occurrence_key='+encodeURIComponent(state.key)+'&expected_revision='+state.rev,{method:'DELETE'});}catch(e){notify('tw-course-status','Visit saved; draft cleanup failed: '+e.message);}}
@@ -2645,7 +2711,7 @@ async function loadClinicalCourse(earlier=false){
     schemaResult.status==='fulfilled'&&schemaResult.value.forms[section]).map(([section,label])=>
     '<button type="button" class="secondary" data-visit-id="'+visit.id+'" data-visit-section="'+section+'">'+txt(label)+'</button>').join('');
   return '<section class="study-card" data-clinical-visit="'+visit.id+'"><h3>'+txt(visit.occurred_on)+' · '+txt(visit.payload.visit_type.replaceAll('_',' '))+
-   ' · Visit #'+visit.id+'</h3>'+(visit.payload.clinical_context?'<p>'+txt(visit.payload.clinical_context)+'</p>':'')+renderCard(visit)+(crfEditable.Q_visit.includes(role)?'<button type="button" data-encounter-edit="'+visit.id+'">Edit encounter</button>':'')+'<details><summary>Add a missing record to this visit</summary><div class="tw-course-group-actions">'+buttons+'</div></details>'+
+   ' · Visit #'+visit.id+'</h3>'+(visit.payload.clinical_context?'<p>'+txt(visit.payload.clinical_context)+'</p>':'')+(visit.payload._drug_issue_code?'<p>Tablet issue: '+txt(visit.payload._drug_issue_code)+'</p>':'')+renderCard(visit)+(crfEditable.Q_visit.includes(role)?'<button type="button" data-encounter-edit="'+visit.id+'">Edit encounter</button>':'')+'<details><summary>Add a missing record to this visit</summary><div class="tw-course-group-actions">'+buttons+'</div></details>'+
    (schemaResult.status==='fulfilled'&&schemaResult.value.forms.M_medication?'<details><summary>Medication reconciliation · previous documented regimen</summary><button type="button" class="secondary" data-med-reconcile="'+visit.id+'">Review recorded doses</button><div data-med-summary="'+visit.id+'"></div></details>':'')+
    children.map(renderCard).join('')+'</section>';
  }).join('');
@@ -2778,9 +2844,9 @@ $('tw-mss-print').disabled=true;
 $('tw-mss-print').onclick=()=>{
  try{
   requireProcedureSubject('drug');
-  if(!lastIssuedSlip||!lastIssuedSlip.slip_code)throw Error('Issue study tablets before printing an MSS slip');
+  if(!lastIssuedSlip||!lastIssuedSlip.slip_code)throw Error('Issue study tablets before printing an issue receipt');
   printStudySlip('Main Sub Store · signed study-drug issue slip',[
-   ['Study ID',lastIssuedSlip.study_code],['Unique MSS slip code',lastIssuedSlip.slip_code],
+   ['Study ID',lastIssuedSlip.study_code],['Unique Issue reference',lastIssuedSlip.slip_code],
    ['Signed prescription reference',lastIssuedSlip.prescription_ref],
    ['Study medication','Valganciclovir 450 mg tablets'],
    ['Quantity issued',lastIssuedSlip.quantity_issued],
@@ -2788,7 +2854,7 @@ $('tw-mss-print').onclick=()=>{
    ['Batch expiry',lastIssuedSlip.expiry_on],
    ['Issue date',lastIssuedSlip.issued_on],
    ['Prescriber signature','____________________________'],
-   ['MSS pharmacist signature','____________________________'],
+   ['Project drug custodian signature','____________________________'],
    ['Recipient signature / date','____________________________']
   ],'Valid only against the signed clinical prescription and allocated nominal arm; actual renal-adjusted dosing remains subject to signed clinical orders.');
  }catch(e){error('tw-drug-status',e)}

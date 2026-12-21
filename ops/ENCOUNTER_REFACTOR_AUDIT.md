@@ -30,3 +30,10 @@ This is an engineering audit, not an approved protocol amendment.
 4. Validate existing link, correction history, source-derived values, role boundaries and unchanged concealment.
 5. Run full Python suite, actual Chromium fixture suite, SQLite/PostgreSQL checks and container/schema bootstrap in CI. No real allocations, no live write tests.
 6. Release only the validated ancestor via the existing immutable release tag process; confirm exact running SHA and health, backup and restore evidence. Do not equate merged code with deployed code.
+
+## Iteration 3 — continuous visit and project cupboard
+- One continuous clinical entry surface with baseline context, history, inline repeatable records, verified PCR context and a non-prescribing renal preview using confirmed age, current weight/creatinine and the role-visible allocation. No new source data are inferred.
+- Project stock receipts are separate from the patient. Same-batch deliveries accumulate stock; each vendor/invoice receipt has its own audited transaction and retry key. Historical issue codes remain valid. New receipts use project-custodian terminology.
+- Existing stock authority is unchanged. In the shared authorised workspace a completed tablet issue can be saved in the same transaction as the encounter; it is linked by the canonical issue reference, not a duplicate quantity. Standalone dispensing remains available. Do not grant allocation visibility to all scientists merely to enable stock entry.
+- Existing PCR capture and independent verification remain canonical; in-visit linking is not inline laboratory result submission. Clinical event reassessment beyond adherence and approved protocol version configuration remain future work. No new database tables or destructive migrations.
+- Regression gates: same-batch receipt, identical receipt/issue retries, conflicting retry, no negative stock, original role restriction, return reconciliation, browser continuous visit. Never use real allocations or modify live participants for validation.

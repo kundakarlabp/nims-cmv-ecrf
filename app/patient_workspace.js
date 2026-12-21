@@ -348,7 +348,7 @@ const mainButtons={};
 const firstLegacyNavButton=menu.firstElementChild;
 for(const [key,label,route] of [
  ['overview','Overview','dashboard'],['patients','Patients','study'],
- ['worklist','Worklist','tasks'],['inventory','Project pharmacy','inventory'],['reports','Review & reports','review'],
+ ['worklist','Worklist','tasks'],['inventory','Project drug stock','inventory'],['reports','Review & reports','review'],
  ['staff','Staff access','staff'],['account','My account','security']]){
  const b=document.createElement('button');b.type='button';b.id='tw-nav-'+key;
  b.className='tw-main-nav';b.textContent=label;b.onclick=()=>{void tab(route);};

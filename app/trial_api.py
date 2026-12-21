@@ -18,7 +18,7 @@ from sqlalchemy import select, func, update, delete, text
 from sqlalchemy.orm import Session
 from sqlalchemy.exc import IntegrityError
 from .main import (
-    Patient, User, LoginSession, AuthContext, current, db, audit, as_dict, now, sha, PH, ROLES, patient_archived, active_patient_filter
+    Patient, User, Audit, LoginSession, AuthContext, current, db, audit, as_dict, now, sha, PH, ROLES, patient_archived, active_patient_filter
 )
 from .trial_models import (
     TrialSubject, PCRRecord, DrugLot, DrugAuthorization, DrugDispense,
@@ -1394,29 +1394,74 @@ class LotIn(BaseModel):
     received_on:date
     strength_mg:Literal[450]
     quantity_received:int=Field(gt=0,le=1000000)
+    vendor:str|None=Field(default=None,max_length=200)
+    invoice_reference:str|None=Field(default=None,max_length=200)
+    request_id:str|None=Field(default=None,min_length=16,max_length=64)
+
+def stock_lock(s):
+    if s.get_bind().dialect.name=="postgresql":
+        s.execute(text("SELECT pg_advisory_xact_lock(165978, 451)"))
+
+def stock_retry(s,action,data):
+    if not data.request_id:return None
+    records=s.scalars(select(Audit).where(Audit.action==action)).all()
+    for record in records:
+        saved=(record.new_record or {}).get("request")
+        if saved and saved.get("request_id")==data.request_id:
+            if saved!=data.model_dump(mode="json"):
+                raise HTTPException(409,"Receipt or issue retry differs from the original request")
+            return record
+    return None
 
 @router.post("/pharmacy/lots")
 def receive_lot(data:LotIn,u:AuthContext=Depends(current),s:Session=Depends(db)):
     role(u,PHARMACISTS)
-    if data.expiry_on<data.received_on:raise HTTPException(422,"Batch expired on receipt")
-    lot=DrugLot(lot_number=data.lot_number,expiry_on=data.expiry_on,
-        received_on=data.received_on,strength_mg=data.strength_mg,
-        quantity_received=data.quantity_received,quantity_on_hand=data.quantity_received,
-        received_by=u.user_id)
-    s.add(lot)
+    if data.expiry_on<data.received_on or data.received_on>date.today():
+        raise HTTPException(422,"Invalid receipt or expiry date")
+    stock_lock(s)
+    previous=stock_retry(s,"stock_receive",data)
+    if previous:
+        lot=s.get(DrugLot,int(previous.entity_id))
+        return {"lot_id":lot.id,"remaining":lot.quantity_on_hand,"already_received":True}
+    lot=s.scalar(select(DrugLot).where(DrugLot.lot_number==data.lot_number.strip(),
+        DrugLot.expiry_on==data.expiry_on).with_for_update())
+    old=as_dict(lot) if lot else None
+    if lot:
+        lot.quantity_received+=data.quantity_received
+        lot.quantity_on_hand+=data.quantity_received
+    else:
+        lot=DrugLot(lot_number=data.lot_number.strip(),expiry_on=data.expiry_on,
+            received_on=data.received_on,strength_mg=data.strength_mg,
+            quantity_received=data.quantity_received,quantity_on_hand=data.quantity_received,
+            received_by=u.user_id)
+        s.add(lot)
     try:
         s.flush()
-        audit(s,u,"stock_receive","drug_lot",str(lot.id),None,None,
-              as_dict(lot),"Original receipt; preserve source invoice")
+        audit(s,u,"stock_receive","drug_lot",str(lot.id),None,old,
+              dict(as_dict(lot),request=data.model_dump(mode="json")),
+              "Vendor receipt into project cupboard")
         s.commit()
     except IntegrityError:
-        s.rollback();raise HTTPException(409,"Duplicate lot+expiry")
+        s.rollback();raise HTTPException(409,"Concurrent receipt; retry")
     return {"lot_id":lot.id,"remaining":lot.quantity_on_hand}
 
 @router.get("/pharmacy/lots")
 def lots(u:AuthContext=Depends(current),s:Session=Depends(db)):
     role(u,PHARMACISTS|{"pi","admin","monitor","scientist"})
     return [as_dict(x) for x in s.scalars(select(DrugLot).order_by(DrugLot.expiry_on)).all()]
+
+@router.get("/pharmacy/receipts")
+def receipts(u:AuthContext=Depends(current),s:Session=Depends(db)):
+    role(u,PHARMACISTS|{"pi","admin","monitor","scientist"})
+    rows=s.scalars(select(Audit).where(Audit.action=="stock_receive",
+        Audit.entity_type=="drug_lot").order_by(Audit.created_at.desc())).all()
+    result=[]
+    for row in rows:
+        saved=row.new_record or {}
+        receipt=saved.get("request") or saved
+        result.append({key:receipt.get(key) for key in
+            ("lot_number","received_on","expiry_on","quantity_received","vendor","invoice_reference")})
+    return result
 
 class AuthorizationIn(BaseModel):
     prescription_ref:str=Field(min_length=3,max_length=100)
@@ -1460,11 +1505,26 @@ class DispenseIn(BaseModel):
     lot_id:int
     quantity_issued:int=Field(gt=0,le=10000)
     issued_on:date
+    request_id:str|None=Field(default=None,min_length=16,max_length=64)
 
 @router.post("/subjects/{subject_id}/dispense")
 def dispense(subject_id:int,data:DispenseIn,u:AuthContext=Depends(current),s:Session=Depends(db)):
+    result=issue_drug(s,u,subject_id,data)
+    s.commit()
+    return result
+
+def issue_drug(s,u,subject_id,data,visit_id=None):
     role(u,PHARMACISTS)
     t=active_subject(s,subject_id)
+    s.scalar(select(TrialSubject).where(TrialSubject.id==t.id).with_for_update())
+    stock_lock(s)
+    previous=stock_retry(s,"drug_dispense",data)
+    if previous:
+        d=s.get(DrugDispense,int(previous.entity_id))
+        if d.subject_id!=t.id or (previous.new_record or {}).get("clinical_visit_id")!=visit_id:
+            raise HTTPException(409,"Issue request belongs to another encounter")
+        lot=s.get(DrugLot,d.lot_id)
+        return issue_result(d,t,lot,s.get(User,d.issued_by).display_name)
     a=s.get(DrugAuthorization,data.authorization_id)
     if not a or a.subject_id!=t.id:raise HTTPException(422,"Approved prescription not linked to subject")
     from .randomization import allocation_for, arm_for
@@ -1474,7 +1534,7 @@ def dispense(subject_id:int,data:DispenseIn,u:AuthContext=Depends(current),s:Ses
     arm_for(s,t.id)  # Raise if independent encryption key or ciphertext is invalid.
     lot=s.get(DrugLot,data.lot_id)
     if not lot:raise HTTPException(404,"Study drug lot not found")
-    if data.issued_on<a.signed_on or data.issued_on>date.today() or data.issued_on>lot.expiry_on:
+    if data.issued_on<a.signed_on or data.issued_on>date.today() or data.issued_on>lot.expiry_on or data.issued_on<lot.received_on:
         raise HTTPException(422,"Issue date conflicts with prescription or lot expiry")
     # Atomic stock decrement: two dispensers cannot both use the same remaining tablets.
     stock=s.execute(update(DrugLot).where(DrugLot.id==lot.id,
@@ -1486,14 +1546,16 @@ def dispense(subject_id:int,data:DispenseIn,u:AuthContext=Depends(current),s:Ses
         slip_code="UNASSIGNED-"+secrets.token_hex(12),quantity_issued=data.quantity_issued,
         issued_on=data.issued_on,issued_by=u.user_id)
     s.add(d);s.flush()
-    d.slip_code=code_for(t,"MSS",f"{d.id:05d}")
+    d.slip_code=code_for(t,"ISSUE",f"{d.id:05d}")
     audit(s,u,"drug_dispense","trial_dispense",str(d.id),t.patient_id,None,
-          as_dict(d),"Issue entered against approved signed paper prescription")
-    s.commit()
+          dict(as_dict(d),request=data.model_dump(mode="json"),clinical_visit_id=visit_id),"Project cupboard issue against approved signed prescription")
+    return issue_result(d,t,lot,u.name)
+
+def issue_result(d,t,lot,issuer_name):
     return {"slip_code":d.slip_code,"study_code":t.study_code,"quantity_issued":d.quantity_issued,
-        "lot_number":lot.lot_number,"expiry_on":lot.expiry_on,"signed_by":u.name,
+        "lot_number":lot.lot_number,"expiry_on":lot.expiry_on,"signed_by":issuer_name,
         "remaining_in_lot":lot.quantity_on_hand,
-        "print_instruction":"Obtain physical recipient, issuing pharmacist and investigator signatures"}
+        "print_instruction":"Obtain physical recipient, issuing project staff member and investigator signatures"}
 
 class ReturnIn(BaseModel):
     quantity_returned:int=Field(gt=0)
@@ -1503,7 +1565,7 @@ class ReturnIn(BaseModel):
 @router.post("/pharmacy/dispenses/{dispense_id}/return")
 def return_drug(dispense_id:int,data:ReturnIn,u:AuthContext=Depends(current),s:Session=Depends(db)):
     role(u,PHARMACISTS)
-    d=s.get(DrugDispense,dispense_id)
+    d=s.scalar(select(DrugDispense).where(DrugDispense.id==dispense_id).with_for_update())
     if not d:raise HTTPException(404)
     t=find_subject(s,d.subject_id)
     if data.returned_on<d.issued_on or data.returned_on>date.today():

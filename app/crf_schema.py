@@ -53,7 +53,7 @@ CRF_FORMS={
     "visit_on":field("Visit/date","date",required=True),
     "crcl_ml_min":field("Cockcroft-Gault CrCl at visit (mL/min)","number",minimum=0),
     "signed_prescription_ref":field("Signed prescription reference"),
-    "dispensing_slip_code":field("Existing MSS dispensing slip reference"),
+    "dispensing_slip_code":field("Existing tablet issue reference"),
     "actual_prescribed_regimen":field("Prescribed regimen (not an automatic order)"),
     "pill_count_remaining":field("Observed tablets remaining","integer",minimum=0),
     "missed_doses":field("Missed doses","integer",minimum=0),

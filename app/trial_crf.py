@@ -10,7 +10,7 @@ from sqlalchemy import select, update, delete, and_, or_
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 from .main import AuthContext, current, db, audit, as_dict, now
-from .trial_api import find_subject, role
+from .trial_api import find_subject, role, DispenseIn, issue_drug, PHARMACISTS
 from .trial_models import TrialCRFEntry, TrialCRFDraft, TrialCRFReview, PCRRecord, DrugDispense, TrialSubject
 from .crf_schema import CRF_FORMS, CRF_VERSION, PROTOCOL_VERSION, validate_payload
 
@@ -110,7 +110,7 @@ def enrich_from_sources(s,subject,section,payload):
             DrugDispense.subject_id==subject.id,
             DrugDispense.slip_code==result["dispensing_slip_code"]))
         if not slip:
-            raise HTTPException(422,"MSS dispensing reference not issued for this study subject")
+            raise HTTPException(422,"Study drug issue reference not issued for this study subject")
         result["_verified_mss_issue"]={"slip_code":slip.slip_code,
             "quantity_issued":slip.quantity_issued,"issued_on":slip.issued_on.isoformat()}
     return result
@@ -286,7 +286,7 @@ def save_draft(subject_id:int,section:str,data:CRFDraftInput,
     allow_write(u,section);subject=find_subject(s,subject_id)
     enforce_record_date(subject,data.occurred_on,section)
     if section=="Q_visit" and bundle_draft_key(data.occurrence_key):
-        try:bundle=VisitBundleIn.model_validate(data.payload)
+        try:bundle=VisitBundleDraftIn.model_validate(data.payload)
         except ValueError as err:raise HTTPException(422,"Invalid integrated visit draft") from err
         if data.occurrence_key!="BUNDLE" and data.occurrence_key!="V-"+bundle.request_id:
             raise HTTPException(422,"Draft key must match its visit request")
@@ -299,6 +299,7 @@ def save_draft(subject_id:int,section:str,data:CRFDraftInput,
             if "clinical_visit_id" in item.payload:raise HTTPException(422,"Manual visit link prohibited")
             validate_crf(item.section,item.payload,partial=True)
             enforce_record_date(subject,item.occurred_on,item.section)
+        if bundle.drug_issue:role(u,PHARMACISTS)
         checked=bundle.model_dump(mode="json",exclude_none=True)
     else:
         checked=validate_crf(section,data.payload,partial=True)
@@ -388,6 +389,17 @@ class VisitBundleIn(BaseModel):
     request_id:str=Field(min_length=16,max_length=54,pattern=r"^[a-zA-Z0-9-]+$")
     visit:CRFSubmitIn
     details:list[VisitDetailIn]=Field(default_factory=list,max_length=40)
+    drug_issue:DispenseIn|None=None
+
+class DraftDispenseIn(BaseModel):
+    authorization_id:int|None=Field(default=None,ge=1)
+    lot_id:int|None=Field(default=None,ge=1)
+    quantity_issued:int|None=Field(default=None,gt=0,le=10000)
+    issued_on:date
+    request_id:str|None=Field(default=None,min_length=16,max_length=64)
+
+class VisitBundleDraftIn(VisitBundleIn):
+    drug_issue:DraftDispenseIn|None=None
 
 @router.post("/subjects/{subject_id}/visit-bundle")
 def submit_visit_bundle(subject_id:int,data:VisitBundleIn,
@@ -483,6 +495,14 @@ def submit_visit_bundle(subject_id:int,data:VisitBundleIn,
         for detail in data.details:
             if detail.existing_entry_id is not None:update_episode(detail,visit)
             else:add_record(detail,None,visit.id)
+        if data.drug_issue:
+            if data.drug_issue.issued_on!=visit.occurred_on:
+                raise HTTPException(422,"Tablet issue date must match encounter date")
+            issued=issue_drug(s,u,subject.id,data.drug_issue,visit.id)
+            old_visit=as_dict(visit)
+            visit.payload=dict(visit.payload,_drug_issue_code=issued["slip_code"])
+            audit(s,u,"crf_link_issue","trial_crf",str(visit.id),subject.patient_id,
+                  old_visit,as_dict(visit),"Canonical drug issue recorded in this encounter")
         s.commit()
     except IntegrityError:
         s.rollback()
@@ -566,7 +586,7 @@ def correct_entry(s,u,row,data):
         raise HTTPException(422,"Cannot change a submitted visit month or form identity")
     enforce_record_date(subject,data.occurred_on,row.section)
     checked=enrich_from_sources(s,subject,row.section,checked)
-    for key in ("_bundle_digest","_last_assessment_visit_id"):
+    for key in ("_bundle_digest","_last_assessment_visit_id","_drug_issue_code"):
         if key in row.payload:checked[key]=row.payload[key]
     old=as_dict(row)
     changed=s.execute(update(TrialCRFEntry).where(
