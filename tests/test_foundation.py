@@ -657,12 +657,20 @@ def test_pharmacy_authorization_stock_issue_return_and_separate_roles(monkeypatc
             'strength_mg':450,'quantity_received':60})
         assert received.status_code==200,received.text
         lot=received.json()['lot_id']
-        issued=pharm.post(f'/api/trial/subjects/{sid}/dispense',headers=h,json={
-            'authorization_id':order_id,'lot_id':lot,'quantity_issued':30,
-            'issued_on':__import__('datetime').date.today().isoformat()})
+        receipt={'lot_number':'TEST-BATCH','expiry_on':'2028-01-01','received_on':'2026-10-02',
+                 'strength_mg':450,'quantity_received':10,'vendor':'Synthetic vendor','invoice_reference':'TEST-INVOICE',
+                 'request_id':'synthetic-receipt-1234'}
+        assert pharm.post('/api/trial/pharmacy/lots',headers=h,json=receipt).json()['remaining']==70
+        assert pharm.post('/api/trial/pharmacy/lots',headers=h,json=receipt).json()['remaining']==70
+        assert pharm.post('/api/trial/pharmacy/lots',headers=h,json=dict(receipt,quantity_received=20)).status_code==409
+        assert len(pharm.get('/api/trial/pharmacy/receipts').json())==2
+        issue={'authorization_id':order_id,'lot_id':lot,'quantity_issued':40,
+               'issued_on':__import__('datetime').date.today().isoformat(),'request_id':'synthetic-issue-123456'}
+        issued=pharm.post(f'/api/trial/subjects/{sid}/dispense',headers=h,json=issue)
+        assert pharm.post(f'/api/trial/subjects/{sid}/dispense',headers=h,json=issue).json()['slip_code']==issued.json()['slip_code']
         assert issued.status_code==200,issued.text
         assert issued.json()['remaining_in_lot']==30
-        assert '-MSS-' in issued.json()['slip_code']
+        assert '-ISSUE-' in issued.json()['slip_code']
         assert pharm.post(f'/api/trial/subjects/{sid}/dispense',headers=h,json={
             'authorization_id':order_id,'lot_id':lot,'quantity_issued':31,
             'issued_on':__import__('datetime').date.today().isoformat()}).status_code==409
@@ -671,7 +679,7 @@ def test_pharmacy_authorization_stock_issue_return_and_separate_roles(monkeypatc
         r=pharm.post(f"/api/trial/pharmacy/dispenses/{dispenses[0]['id']}/return",headers=h,
             json={'quantity_returned':5,'returned_on':__import__('datetime').date.today().isoformat(),'disposition':'quarantine'})
         assert r.status_code==200,r.text
-        assert r.json()['unreconciled_quantity']==25
+        assert r.json()['unreconciled_quantity']==35
         assert pharm.get('/api/trial/pharmacy/lots').json()[0]['quantity_on_hand']==30
 
 
